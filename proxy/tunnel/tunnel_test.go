@@ -38,13 +38,13 @@ func (l *testLink) AddRoutes(values ...string) error {
 }
 func (l *testLink) Routes() ([]string, error) { return slices.Clone(l.installed), nil }
 
-func TestPausedRouteEdits(t *testing.T) {
+func TestStoppedRouteEdits(t *testing.T) {
 	link := &testLink{}
 	tun := &Tunnel{link: link, configuredRoutes: make(routes)}
 	if err := tun.AddRoutes("10.1.2.3/24", "10.3.0.4/32"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tun.Pause(); err != nil {
+	if err := tun.Stop(); err != nil {
 		t.Fatal(err)
 	}
 	if err := tun.RemoveRoutes("10.1.2.0/24"); err != nil {
@@ -55,19 +55,19 @@ func TestPausedRouteEdits(t *testing.T) {
 	}
 	want := []string{"10.3.0.4/32", "2001:db8::/64"}
 	if got, err := tun.ActiveRoutes(); err != nil || !slices.Equal(got, want) || len(link.installed) != 0 {
-		t.Fatalf("paused routes %v, installed %v, error %v", got, link.installed, err)
+		t.Fatalf("stopped tunnel routes %v, installed %v, error %v", got, link.installed, err)
 	}
 	for range 2 {
-		if err := tun.Resume(); err != nil {
+		if err := tun.Start(); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(link.installed, want) || link.down {
-			t.Fatalf("resumed link: %+v", link)
+			t.Fatalf("started link: %+v", link)
 		}
 	}
 }
 
-func TestResumeFailureAndRetry(t *testing.T) {
+func TestStartFailureAndRetry(t *testing.T) {
 	conflict := errors.New("conflict")
 	for _, fail := range []string{"routes", "loopback"} {
 		t.Run(fail, func(t *testing.T) {
@@ -78,13 +78,22 @@ func TestResumeFailureAndRetry(t *testing.T) {
 			} else {
 				link.failLoopback = conflict
 			}
-			if err := tun.Resume(); !errors.Is(err, conflict) || !link.down || len(link.installed) != 0 {
-				t.Fatalf("failed resume: %+v, error %v", link, err)
+			if err := tun.Start(); !errors.Is(err, conflict) || !link.down || len(link.installed) != 0 {
+				t.Fatalf("failed start: %+v, error %v", link, err)
 			}
 			link.failRoutes, link.failLoopback = nil, nil
-			if err := tun.Resume(); err != nil || link.down || !slices.Equal(link.installed, []string{"10.3.0.0/24"}) {
+			if err := tun.Start(); err != nil || link.down || !slices.Equal(link.installed, []string{"10.3.0.0/24"}) {
 				t.Fatalf("retry: %+v, error %v", link, err)
 			}
 		})
+	}
+}
+
+func TestActiveRoutesExcludeUnmanagedPrefixes(t *testing.T) {
+	link := &testLink{installed: []string{"fe80::/64", "10.2.0.0/24"}}
+	tun := &Tunnel{link: link, configuredRoutes: routes{"10.2.0.0/24": {}}}
+	got, err := tun.ActiveRoutes()
+	if err != nil || !slices.Equal(got, []string{"10.2.0.0/24"}) {
+		t.Fatal(got, err)
 	}
 }

@@ -37,6 +37,9 @@ const (
 	RaidoServiceProxyStartProcedure = "/service.RaidoService/ProxyStart"
 	// RaidoServiceProxyStopProcedure is the fully-qualified name of the RaidoService's ProxyStop RPC.
 	RaidoServiceProxyStopProcedure = "/service.RaidoService/ProxyStop"
+	// RaidoServiceProxyStatusProcedure is the fully-qualified name of the RaidoService's ProxyStatus
+	// RPC.
+	RaidoServiceProxyStatusProcedure = "/service.RaidoService/ProxyStatus"
 	// RaidoServiceAgentListProcedure is the fully-qualified name of the RaidoService's AgentList RPC.
 	RaidoServiceAgentListProcedure = "/service.RaidoService/AgentList"
 	// RaidoServiceAgentRemoveProcedure is the fully-qualified name of the RaidoService's AgentRemove
@@ -49,12 +52,12 @@ const (
 	RaidoServiceTunnelStartProcedure = "/service.RaidoService/TunnelStart"
 	// RaidoServiceTunnelStopProcedure is the fully-qualified name of the RaidoService's TunnelStop RPC.
 	RaidoServiceTunnelStopProcedure = "/service.RaidoService/TunnelStop"
-	// RaidoServiceTunnelPauseProcedure is the fully-qualified name of the RaidoService's TunnelPause
+	// RaidoServiceTunnelRestartProcedure is the fully-qualified name of the RaidoService's
+	// TunnelRestart RPC.
+	RaidoServiceTunnelRestartProcedure = "/service.RaidoService/TunnelRestart"
+	// RaidoServiceTunnelRemoveProcedure is the fully-qualified name of the RaidoService's TunnelRemove
 	// RPC.
-	RaidoServiceTunnelPauseProcedure = "/service.RaidoService/TunnelPause"
-	// RaidoServiceTunnelResumeProcedure is the fully-qualified name of the RaidoService's TunnelResume
-	// RPC.
-	RaidoServiceTunnelResumeProcedure = "/service.RaidoService/TunnelResume"
+	RaidoServiceTunnelRemoveProcedure = "/service.RaidoService/TunnelRemove"
 	// RaidoServiceTunnelAddRouteProcedure is the fully-qualified name of the RaidoService's
 	// TunnelAddRoute RPC.
 	RaidoServiceTunnelAddRouteProcedure = "/service.RaidoService/TunnelAddRoute"
@@ -67,15 +70,19 @@ const (
 type RaidoServiceClient interface {
 	ProxyStart(context.Context, *connect.Request[service.ProxyStartRequest]) (*connect.Response[service.ProxyStartResponse], error)
 	ProxyStop(context.Context, *connect.Request[service.Empty]) (*connect.Response[service.Empty], error)
+	ProxyStatus(context.Context, *connect.Request[service.Empty]) (*connect.Response[service.ProxyStatusResponse], error)
 	AgentList(context.Context, *connect.Request[service.Empty]) (*connect.Response[service.AgentListResponse], error)
-	AgentRemove(context.Context, *connect.Request[service.AgentRemoveRequest]) (*connect.Response[service.Empty], error)
+	AgentRemove(context.Context, *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error)
 	TunnelList(context.Context, *connect.Request[service.Empty]) (*connect.Response[service.TunnelListResponse], error)
+	// Create a tunnel with initial routes or start a stopped tunnel with its saved routes.
 	TunnelStart(context.Context, *connect.Request[service.TunnelStartRequest]) (*connect.Response[service.Empty], error)
-	TunnelStop(context.Context, *connect.Request[service.TunnelStopRequest]) (*connect.Response[service.Empty], error)
-	TunnelPause(context.Context, *connect.Request[service.TunnelPauseRequest]) (*connect.Response[service.Empty], error)
-	TunnelResume(context.Context, *connect.Request[service.TunnelResumeRequest]) (*connect.Response[service.Empty], error)
-	TunnelAddRoute(context.Context, *connect.Request[service.TunnelAddRouteRequest]) (*connect.Response[service.Empty], error)
-	TunnelRemoveRoute(context.Context, *connect.Request[service.TunnelRemoveRouteRequest]) (*connect.Response[service.Empty], error)
+	// Stop forwarding and retain the tunnel configuration.
+	TunnelStop(context.Context, *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error)
+	TunnelRestart(context.Context, *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error)
+	// Destroy the tunnel and its routes without disconnecting the agent.
+	TunnelRemove(context.Context, *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error)
+	TunnelAddRoute(context.Context, *connect.Request[service.TunnelRouteRequest]) (*connect.Response[service.Empty], error)
+	TunnelRemoveRoute(context.Context, *connect.Request[service.TunnelRouteRequest]) (*connect.Response[service.Empty], error)
 }
 
 // NewRaidoServiceClient constructs a client for the service.RaidoService service. By default, it
@@ -101,13 +108,19 @@ func NewRaidoServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(raidoServiceMethods.ByName("ProxyStop")),
 			connect.WithClientOptions(opts...),
 		),
+		proxyStatus: connect.NewClient[service.Empty, service.ProxyStatusResponse](
+			httpClient,
+			baseURL+RaidoServiceProxyStatusProcedure,
+			connect.WithSchema(raidoServiceMethods.ByName("ProxyStatus")),
+			connect.WithClientOptions(opts...),
+		),
 		agentList: connect.NewClient[service.Empty, service.AgentListResponse](
 			httpClient,
 			baseURL+RaidoServiceAgentListProcedure,
 			connect.WithSchema(raidoServiceMethods.ByName("AgentList")),
 			connect.WithClientOptions(opts...),
 		),
-		agentRemove: connect.NewClient[service.AgentRemoveRequest, service.Empty](
+		agentRemove: connect.NewClient[service.AgentRequest, service.Empty](
 			httpClient,
 			baseURL+RaidoServiceAgentRemoveProcedure,
 			connect.WithSchema(raidoServiceMethods.ByName("AgentRemove")),
@@ -125,31 +138,31 @@ func NewRaidoServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 			connect.WithSchema(raidoServiceMethods.ByName("TunnelStart")),
 			connect.WithClientOptions(opts...),
 		),
-		tunnelStop: connect.NewClient[service.TunnelStopRequest, service.Empty](
+		tunnelStop: connect.NewClient[service.AgentRequest, service.Empty](
 			httpClient,
 			baseURL+RaidoServiceTunnelStopProcedure,
 			connect.WithSchema(raidoServiceMethods.ByName("TunnelStop")),
 			connect.WithClientOptions(opts...),
 		),
-		tunnelPause: connect.NewClient[service.TunnelPauseRequest, service.Empty](
+		tunnelRestart: connect.NewClient[service.AgentRequest, service.Empty](
 			httpClient,
-			baseURL+RaidoServiceTunnelPauseProcedure,
-			connect.WithSchema(raidoServiceMethods.ByName("TunnelPause")),
+			baseURL+RaidoServiceTunnelRestartProcedure,
+			connect.WithSchema(raidoServiceMethods.ByName("TunnelRestart")),
 			connect.WithClientOptions(opts...),
 		),
-		tunnelResume: connect.NewClient[service.TunnelResumeRequest, service.Empty](
+		tunnelRemove: connect.NewClient[service.AgentRequest, service.Empty](
 			httpClient,
-			baseURL+RaidoServiceTunnelResumeProcedure,
-			connect.WithSchema(raidoServiceMethods.ByName("TunnelResume")),
+			baseURL+RaidoServiceTunnelRemoveProcedure,
+			connect.WithSchema(raidoServiceMethods.ByName("TunnelRemove")),
 			connect.WithClientOptions(opts...),
 		),
-		tunnelAddRoute: connect.NewClient[service.TunnelAddRouteRequest, service.Empty](
+		tunnelAddRoute: connect.NewClient[service.TunnelRouteRequest, service.Empty](
 			httpClient,
 			baseURL+RaidoServiceTunnelAddRouteProcedure,
 			connect.WithSchema(raidoServiceMethods.ByName("TunnelAddRoute")),
 			connect.WithClientOptions(opts...),
 		),
-		tunnelRemoveRoute: connect.NewClient[service.TunnelRemoveRouteRequest, service.Empty](
+		tunnelRemoveRoute: connect.NewClient[service.TunnelRouteRequest, service.Empty](
 			httpClient,
 			baseURL+RaidoServiceTunnelRemoveRouteProcedure,
 			connect.WithSchema(raidoServiceMethods.ByName("TunnelRemoveRoute")),
@@ -162,15 +175,16 @@ func NewRaidoServiceClient(httpClient connect.HTTPClient, baseURL string, opts .
 type raidoServiceClient struct {
 	proxyStart        *connect.Client[service.ProxyStartRequest, service.ProxyStartResponse]
 	proxyStop         *connect.Client[service.Empty, service.Empty]
+	proxyStatus       *connect.Client[service.Empty, service.ProxyStatusResponse]
 	agentList         *connect.Client[service.Empty, service.AgentListResponse]
-	agentRemove       *connect.Client[service.AgentRemoveRequest, service.Empty]
+	agentRemove       *connect.Client[service.AgentRequest, service.Empty]
 	tunnelList        *connect.Client[service.Empty, service.TunnelListResponse]
 	tunnelStart       *connect.Client[service.TunnelStartRequest, service.Empty]
-	tunnelStop        *connect.Client[service.TunnelStopRequest, service.Empty]
-	tunnelPause       *connect.Client[service.TunnelPauseRequest, service.Empty]
-	tunnelResume      *connect.Client[service.TunnelResumeRequest, service.Empty]
-	tunnelAddRoute    *connect.Client[service.TunnelAddRouteRequest, service.Empty]
-	tunnelRemoveRoute *connect.Client[service.TunnelRemoveRouteRequest, service.Empty]
+	tunnelStop        *connect.Client[service.AgentRequest, service.Empty]
+	tunnelRestart     *connect.Client[service.AgentRequest, service.Empty]
+	tunnelRemove      *connect.Client[service.AgentRequest, service.Empty]
+	tunnelAddRoute    *connect.Client[service.TunnelRouteRequest, service.Empty]
+	tunnelRemoveRoute *connect.Client[service.TunnelRouteRequest, service.Empty]
 }
 
 // ProxyStart calls service.RaidoService.ProxyStart.
@@ -183,13 +197,18 @@ func (c *raidoServiceClient) ProxyStop(ctx context.Context, req *connect.Request
 	return c.proxyStop.CallUnary(ctx, req)
 }
 
+// ProxyStatus calls service.RaidoService.ProxyStatus.
+func (c *raidoServiceClient) ProxyStatus(ctx context.Context, req *connect.Request[service.Empty]) (*connect.Response[service.ProxyStatusResponse], error) {
+	return c.proxyStatus.CallUnary(ctx, req)
+}
+
 // AgentList calls service.RaidoService.AgentList.
 func (c *raidoServiceClient) AgentList(ctx context.Context, req *connect.Request[service.Empty]) (*connect.Response[service.AgentListResponse], error) {
 	return c.agentList.CallUnary(ctx, req)
 }
 
 // AgentRemove calls service.RaidoService.AgentRemove.
-func (c *raidoServiceClient) AgentRemove(ctx context.Context, req *connect.Request[service.AgentRemoveRequest]) (*connect.Response[service.Empty], error) {
+func (c *raidoServiceClient) AgentRemove(ctx context.Context, req *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error) {
 	return c.agentRemove.CallUnary(ctx, req)
 }
 
@@ -204,27 +223,27 @@ func (c *raidoServiceClient) TunnelStart(ctx context.Context, req *connect.Reque
 }
 
 // TunnelStop calls service.RaidoService.TunnelStop.
-func (c *raidoServiceClient) TunnelStop(ctx context.Context, req *connect.Request[service.TunnelStopRequest]) (*connect.Response[service.Empty], error) {
+func (c *raidoServiceClient) TunnelStop(ctx context.Context, req *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error) {
 	return c.tunnelStop.CallUnary(ctx, req)
 }
 
-// TunnelPause calls service.RaidoService.TunnelPause.
-func (c *raidoServiceClient) TunnelPause(ctx context.Context, req *connect.Request[service.TunnelPauseRequest]) (*connect.Response[service.Empty], error) {
-	return c.tunnelPause.CallUnary(ctx, req)
+// TunnelRestart calls service.RaidoService.TunnelRestart.
+func (c *raidoServiceClient) TunnelRestart(ctx context.Context, req *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error) {
+	return c.tunnelRestart.CallUnary(ctx, req)
 }
 
-// TunnelResume calls service.RaidoService.TunnelResume.
-func (c *raidoServiceClient) TunnelResume(ctx context.Context, req *connect.Request[service.TunnelResumeRequest]) (*connect.Response[service.Empty], error) {
-	return c.tunnelResume.CallUnary(ctx, req)
+// TunnelRemove calls service.RaidoService.TunnelRemove.
+func (c *raidoServiceClient) TunnelRemove(ctx context.Context, req *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error) {
+	return c.tunnelRemove.CallUnary(ctx, req)
 }
 
 // TunnelAddRoute calls service.RaidoService.TunnelAddRoute.
-func (c *raidoServiceClient) TunnelAddRoute(ctx context.Context, req *connect.Request[service.TunnelAddRouteRequest]) (*connect.Response[service.Empty], error) {
+func (c *raidoServiceClient) TunnelAddRoute(ctx context.Context, req *connect.Request[service.TunnelRouteRequest]) (*connect.Response[service.Empty], error) {
 	return c.tunnelAddRoute.CallUnary(ctx, req)
 }
 
 // TunnelRemoveRoute calls service.RaidoService.TunnelRemoveRoute.
-func (c *raidoServiceClient) TunnelRemoveRoute(ctx context.Context, req *connect.Request[service.TunnelRemoveRouteRequest]) (*connect.Response[service.Empty], error) {
+func (c *raidoServiceClient) TunnelRemoveRoute(ctx context.Context, req *connect.Request[service.TunnelRouteRequest]) (*connect.Response[service.Empty], error) {
 	return c.tunnelRemoveRoute.CallUnary(ctx, req)
 }
 
@@ -232,15 +251,19 @@ func (c *raidoServiceClient) TunnelRemoveRoute(ctx context.Context, req *connect
 type RaidoServiceHandler interface {
 	ProxyStart(context.Context, *connect.Request[service.ProxyStartRequest]) (*connect.Response[service.ProxyStartResponse], error)
 	ProxyStop(context.Context, *connect.Request[service.Empty]) (*connect.Response[service.Empty], error)
+	ProxyStatus(context.Context, *connect.Request[service.Empty]) (*connect.Response[service.ProxyStatusResponse], error)
 	AgentList(context.Context, *connect.Request[service.Empty]) (*connect.Response[service.AgentListResponse], error)
-	AgentRemove(context.Context, *connect.Request[service.AgentRemoveRequest]) (*connect.Response[service.Empty], error)
+	AgentRemove(context.Context, *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error)
 	TunnelList(context.Context, *connect.Request[service.Empty]) (*connect.Response[service.TunnelListResponse], error)
+	// Create a tunnel with initial routes or start a stopped tunnel with its saved routes.
 	TunnelStart(context.Context, *connect.Request[service.TunnelStartRequest]) (*connect.Response[service.Empty], error)
-	TunnelStop(context.Context, *connect.Request[service.TunnelStopRequest]) (*connect.Response[service.Empty], error)
-	TunnelPause(context.Context, *connect.Request[service.TunnelPauseRequest]) (*connect.Response[service.Empty], error)
-	TunnelResume(context.Context, *connect.Request[service.TunnelResumeRequest]) (*connect.Response[service.Empty], error)
-	TunnelAddRoute(context.Context, *connect.Request[service.TunnelAddRouteRequest]) (*connect.Response[service.Empty], error)
-	TunnelRemoveRoute(context.Context, *connect.Request[service.TunnelRemoveRouteRequest]) (*connect.Response[service.Empty], error)
+	// Stop forwarding and retain the tunnel configuration.
+	TunnelStop(context.Context, *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error)
+	TunnelRestart(context.Context, *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error)
+	// Destroy the tunnel and its routes without disconnecting the agent.
+	TunnelRemove(context.Context, *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error)
+	TunnelAddRoute(context.Context, *connect.Request[service.TunnelRouteRequest]) (*connect.Response[service.Empty], error)
+	TunnelRemoveRoute(context.Context, *connect.Request[service.TunnelRouteRequest]) (*connect.Response[service.Empty], error)
 }
 
 // NewRaidoServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -260,6 +283,12 @@ func NewRaidoServiceHandler(svc RaidoServiceHandler, opts ...connect.HandlerOpti
 		RaidoServiceProxyStopProcedure,
 		svc.ProxyStop,
 		connect.WithSchema(raidoServiceMethods.ByName("ProxyStop")),
+		connect.WithHandlerOptions(opts...),
+	)
+	raidoServiceProxyStatusHandler := connect.NewUnaryHandler(
+		RaidoServiceProxyStatusProcedure,
+		svc.ProxyStatus,
+		connect.WithSchema(raidoServiceMethods.ByName("ProxyStatus")),
 		connect.WithHandlerOptions(opts...),
 	)
 	raidoServiceAgentListHandler := connect.NewUnaryHandler(
@@ -292,16 +321,16 @@ func NewRaidoServiceHandler(svc RaidoServiceHandler, opts ...connect.HandlerOpti
 		connect.WithSchema(raidoServiceMethods.ByName("TunnelStop")),
 		connect.WithHandlerOptions(opts...),
 	)
-	raidoServiceTunnelPauseHandler := connect.NewUnaryHandler(
-		RaidoServiceTunnelPauseProcedure,
-		svc.TunnelPause,
-		connect.WithSchema(raidoServiceMethods.ByName("TunnelPause")),
+	raidoServiceTunnelRestartHandler := connect.NewUnaryHandler(
+		RaidoServiceTunnelRestartProcedure,
+		svc.TunnelRestart,
+		connect.WithSchema(raidoServiceMethods.ByName("TunnelRestart")),
 		connect.WithHandlerOptions(opts...),
 	)
-	raidoServiceTunnelResumeHandler := connect.NewUnaryHandler(
-		RaidoServiceTunnelResumeProcedure,
-		svc.TunnelResume,
-		connect.WithSchema(raidoServiceMethods.ByName("TunnelResume")),
+	raidoServiceTunnelRemoveHandler := connect.NewUnaryHandler(
+		RaidoServiceTunnelRemoveProcedure,
+		svc.TunnelRemove,
+		connect.WithSchema(raidoServiceMethods.ByName("TunnelRemove")),
 		connect.WithHandlerOptions(opts...),
 	)
 	raidoServiceTunnelAddRouteHandler := connect.NewUnaryHandler(
@@ -322,6 +351,8 @@ func NewRaidoServiceHandler(svc RaidoServiceHandler, opts ...connect.HandlerOpti
 			raidoServiceProxyStartHandler.ServeHTTP(w, r)
 		case RaidoServiceProxyStopProcedure:
 			raidoServiceProxyStopHandler.ServeHTTP(w, r)
+		case RaidoServiceProxyStatusProcedure:
+			raidoServiceProxyStatusHandler.ServeHTTP(w, r)
 		case RaidoServiceAgentListProcedure:
 			raidoServiceAgentListHandler.ServeHTTP(w, r)
 		case RaidoServiceAgentRemoveProcedure:
@@ -332,10 +363,10 @@ func NewRaidoServiceHandler(svc RaidoServiceHandler, opts ...connect.HandlerOpti
 			raidoServiceTunnelStartHandler.ServeHTTP(w, r)
 		case RaidoServiceTunnelStopProcedure:
 			raidoServiceTunnelStopHandler.ServeHTTP(w, r)
-		case RaidoServiceTunnelPauseProcedure:
-			raidoServiceTunnelPauseHandler.ServeHTTP(w, r)
-		case RaidoServiceTunnelResumeProcedure:
-			raidoServiceTunnelResumeHandler.ServeHTTP(w, r)
+		case RaidoServiceTunnelRestartProcedure:
+			raidoServiceTunnelRestartHandler.ServeHTTP(w, r)
+		case RaidoServiceTunnelRemoveProcedure:
+			raidoServiceTunnelRemoveHandler.ServeHTTP(w, r)
 		case RaidoServiceTunnelAddRouteProcedure:
 			raidoServiceTunnelAddRouteHandler.ServeHTTP(w, r)
 		case RaidoServiceTunnelRemoveRouteProcedure:
@@ -357,11 +388,15 @@ func (UnimplementedRaidoServiceHandler) ProxyStop(context.Context, *connect.Requ
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("service.RaidoService.ProxyStop is not implemented"))
 }
 
+func (UnimplementedRaidoServiceHandler) ProxyStatus(context.Context, *connect.Request[service.Empty]) (*connect.Response[service.ProxyStatusResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("service.RaidoService.ProxyStatus is not implemented"))
+}
+
 func (UnimplementedRaidoServiceHandler) AgentList(context.Context, *connect.Request[service.Empty]) (*connect.Response[service.AgentListResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("service.RaidoService.AgentList is not implemented"))
 }
 
-func (UnimplementedRaidoServiceHandler) AgentRemove(context.Context, *connect.Request[service.AgentRemoveRequest]) (*connect.Response[service.Empty], error) {
+func (UnimplementedRaidoServiceHandler) AgentRemove(context.Context, *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("service.RaidoService.AgentRemove is not implemented"))
 }
 
@@ -373,22 +408,22 @@ func (UnimplementedRaidoServiceHandler) TunnelStart(context.Context, *connect.Re
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("service.RaidoService.TunnelStart is not implemented"))
 }
 
-func (UnimplementedRaidoServiceHandler) TunnelStop(context.Context, *connect.Request[service.TunnelStopRequest]) (*connect.Response[service.Empty], error) {
+func (UnimplementedRaidoServiceHandler) TunnelStop(context.Context, *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("service.RaidoService.TunnelStop is not implemented"))
 }
 
-func (UnimplementedRaidoServiceHandler) TunnelPause(context.Context, *connect.Request[service.TunnelPauseRequest]) (*connect.Response[service.Empty], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("service.RaidoService.TunnelPause is not implemented"))
+func (UnimplementedRaidoServiceHandler) TunnelRestart(context.Context, *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("service.RaidoService.TunnelRestart is not implemented"))
 }
 
-func (UnimplementedRaidoServiceHandler) TunnelResume(context.Context, *connect.Request[service.TunnelResumeRequest]) (*connect.Response[service.Empty], error) {
-	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("service.RaidoService.TunnelResume is not implemented"))
+func (UnimplementedRaidoServiceHandler) TunnelRemove(context.Context, *connect.Request[service.AgentRequest]) (*connect.Response[service.Empty], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("service.RaidoService.TunnelRemove is not implemented"))
 }
 
-func (UnimplementedRaidoServiceHandler) TunnelAddRoute(context.Context, *connect.Request[service.TunnelAddRouteRequest]) (*connect.Response[service.Empty], error) {
+func (UnimplementedRaidoServiceHandler) TunnelAddRoute(context.Context, *connect.Request[service.TunnelRouteRequest]) (*connect.Response[service.Empty], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("service.RaidoService.TunnelAddRoute is not implemented"))
 }
 
-func (UnimplementedRaidoServiceHandler) TunnelRemoveRoute(context.Context, *connect.Request[service.TunnelRemoveRouteRequest]) (*connect.Response[service.Empty], error) {
+func (UnimplementedRaidoServiceHandler) TunnelRemoveRoute(context.Context, *connect.Request[service.TunnelRouteRequest]) (*connect.Response[service.Empty], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("service.RaidoService.TunnelRemoveRoute is not implemented"))
 }

@@ -25,7 +25,7 @@ Run the Raido service and proxy on your Linux machine. The agent connects to the
 - TCP and UDP traffic over IPv4 and IPv6
 - QUIC by default, with TLS over TCP as an alternative
 - Automatic TUN interface management
-- Multiple agents, custom routes, and tunnel pause and resume
+- Multiple agents, custom routes, and tunnel lifecycle controls
 - Self-signed certificates with fingerprint verification
 
 ## Requirements
@@ -91,7 +91,7 @@ sudo raido agent list
 Replace `AGENT_ID` with the ID from the list. To select specific destinations, add `--routes 10.2.0.4/32` to the start command.
 
 ```sh
-sudo raido tunnel start --agent-id AGENT_ID
+sudo raido tunnel start AGENT_ID
 sudo raido tunnel list
 ```
 
@@ -100,6 +100,29 @@ sudo raido tunnel list
 By default, Raido uses the advertised routes except those that include the agent’s connection address. You can now access the listed destinations from the proxy host.
 
 <img width="800" alt="Accessing a remote destination through the tunnel" src="./doc/result.gif">
+
+### Manage a tunnel
+
+Use the full agent ID or a unique prefix from `raido agent list`. For example, if the ID begins with `AXVZSE`, you can run the following commands.
+
+```sh
+sudo raido proxy status
+sudo raido agent inspect AXVZSE
+sudo raido tunnel inspect AXVZSE
+sudo raido tunnel route list AXVZSE
+sudo raido tunnel route add AXVZSE 10.3.0.0/24
+sudo raido tunnel route remove AXVZSE 10.3.0.0/24
+```
+
+`tunnel stop` stops forwarding and keeps the configuration for the current agent session. You can edit routes while stopped. Use `tunnel start` to resume or `tunnel restart` to stop and start in one command.
+
+```sh
+sudo raido tunnel stop AXVZSE
+sudo raido tunnel start AXVZSE
+sudo raido tunnel restart AXVZSE
+```
+
+`sudo raido tunnel remove AXVZSE` deletes the tunnel and its routes. The agent stays connected. Use `sudo raido agent remove AXVZSE` to disconnect it and remove its tunnel.
 
 ## Loopback routing
 

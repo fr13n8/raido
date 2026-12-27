@@ -98,7 +98,7 @@ func (t *Tunnel) RemoveRoutes(routes ...string) error {
 	return t.configuredRoutes.update(false, apply, routes...)
 }
 
-func (t *Tunnel) Pause() error {
+func (t *Tunnel) Stop() error {
 	if t.link == nil {
 		return fmt.Errorf("tunnel is not initialized")
 	}
@@ -109,7 +109,7 @@ func (t *Tunnel) Pause() error {
 	return t.link.SetDown()
 }
 
-func (t *Tunnel) Resume() error {
+func (t *Tunnel) Start() error {
 	if t.link == nil {
 		return fmt.Errorf("tunnel is not initialized")
 	}
@@ -134,7 +134,7 @@ func (t *Tunnel) Resume() error {
 
 func (t *Tunnel) ActiveRoutes() ([]string, error) {
 	// Down interfaces lose their kernel routes. Show the configuration
-	// that will be restored on resume, including edits made while paused.
+	// that Start will restore, including edits made while stopped.
 	if t.Status() == "down" {
 		return slices.Sorted(maps.Keys(t.configuredRoutes)), nil
 	}
@@ -143,6 +143,12 @@ func (t *Tunnel) ActiveRoutes() ([]string, error) {
 		return nil, fmt.Errorf("failed to get active routes: %w", err)
 	}
 
+	// Linux may add its own link-local routes when the interface comes up.
+	// Only show routes that can be managed through this tunnel.
+	routes = slices.DeleteFunc(routes, func(route string) bool {
+		_, managed := t.configuredRoutes[route]
+		return !managed
+	})
 	slices.Sort(routes)
 	return routes, nil
 }

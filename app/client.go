@@ -45,60 +45,6 @@ func newClient(dial func(context.Context, string, string) (net.Conn, error)) *Cl
 	}
 }
 
-func (c *Client) TunnelAddRoute(ctx context.Context, agentId string, routes []string) error {
-	_, err := c.serviceClient.TunnelAddRoute(ctx, &connect.Request[service.TunnelAddRouteRequest]{
-		Msg: &service.TunnelAddRouteRequest{
-			AgentId: agentId,
-			Routes:  routes,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("failed to request tunnel add route: %w", err)
-	}
-
-	return nil
-}
-
-func (c *Client) TunnelRemoveRoute(ctx context.Context, agentId string, routes []string) error {
-	_, err := c.serviceClient.TunnelRemoveRoute(ctx, &connect.Request[service.TunnelRemoveRouteRequest]{
-		Msg: &service.TunnelRemoveRouteRequest{
-			AgentId: agentId,
-			Routes:  routes,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("failed to request tunnel remove route: %w", err)
-	}
-
-	return nil
-}
-
-func (c *Client) TunnelPause(ctx context.Context, agentId string) error {
-	_, err := c.serviceClient.TunnelPause(ctx, &connect.Request[service.TunnelPauseRequest]{
-		Msg: &service.TunnelPauseRequest{
-			AgentId: agentId,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("failed to request tunnel pause: %w", err)
-	}
-
-	return nil
-}
-
-func (c *Client) TunnelResume(ctx context.Context, agentId string) error {
-	_, err := c.serviceClient.TunnelResume(ctx, &connect.Request[service.TunnelResumeRequest]{
-		Msg: &service.TunnelResumeRequest{
-			AgentId: agentId,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("failed to request tunnel resume: %w", err)
-	}
-
-	return nil
-}
-
 func (c *Client) TunnelList(ctx context.Context) ([]*service.Tunnel, error) {
 	resp, err := c.serviceClient.TunnelList(ctx, &connect.Request[service.Empty]{})
 	if err != nil {
@@ -108,17 +54,9 @@ func (c *Client) TunnelList(ctx context.Context) ([]*service.Tunnel, error) {
 	return resp.Msg.GetTunnels(), nil
 }
 
-func (c *Client) AgentRemove(ctx context.Context, agentId string) error {
-	_, err := c.serviceClient.AgentRemove(ctx, &connect.Request[service.AgentRemoveRequest]{
-		Msg: &service.AgentRemoveRequest{
-			AgentId: agentId,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("failed to request agent remove: %w", err)
-	}
-
-	return nil
+func (c *Client) AgentRemove(ctx context.Context, agentID string) error {
+	_, err := c.serviceClient.AgentRemove(ctx, connect.NewRequest(&service.AgentRequest{AgentId: agentID}))
+	return err
 }
 
 func (c *Client) ProxyStart(ctx context.Context, proxyAddr, protocol string) ([]byte, error) {
@@ -153,29 +91,40 @@ func (c *Client) AgentList(ctx context.Context) (map[string]*service.Agent, erro
 	return resp.Msg.GetAgents(), nil
 }
 
-func (c *Client) TunnelStart(ctx context.Context, agentId string, routes []string) error {
-	_, err := c.serviceClient.TunnelStart(ctx, &connect.Request[service.TunnelStartRequest]{
-		Msg: &service.TunnelStartRequest{
-			AgentId: agentId,
-			Routes:  routes,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("failed to request tunnel start: %w", err)
-	}
-
-	return nil
+func (c *Client) TunnelStart(ctx context.Context, agentID string, routes []string) error {
+	_, err := c.serviceClient.TunnelStart(ctx, connect.NewRequest(&service.TunnelStartRequest{AgentId: agentID, Routes: routes}))
+	return err
 }
 
-func (c *Client) TunnelStop(ctx context.Context, agentId string) error {
-	_, err := c.serviceClient.TunnelStop(ctx, &connect.Request[service.TunnelStopRequest]{
-		Msg: &service.TunnelStopRequest{
-			AgentId: agentId,
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("failed to request tunnel stop: %w", err)
-	}
+func (c *Client) TunnelStop(ctx context.Context, agentID string) error {
+	_, err := c.serviceClient.TunnelStop(ctx, connect.NewRequest(&service.AgentRequest{AgentId: agentID}))
+	return err
+}
 
-	return nil
+func (c *Client) TunnelRestart(ctx context.Context, agentID string) error {
+	_, err := c.serviceClient.TunnelRestart(ctx, connect.NewRequest(&service.AgentRequest{AgentId: agentID}))
+	return err
+}
+
+func (c *Client) TunnelRemove(ctx context.Context, agentID string) error {
+	_, err := c.serviceClient.TunnelRemove(ctx, connect.NewRequest(&service.AgentRequest{AgentId: agentID}))
+	return err
+}
+
+func (c *Client) TunnelAddRoute(ctx context.Context, agentID string, routes []string) error {
+	_, err := c.serviceClient.TunnelAddRoute(ctx, connect.NewRequest(&service.TunnelRouteRequest{AgentId: agentID, Routes: routes}))
+	return err
+}
+
+func (c *Client) TunnelRemoveRoute(ctx context.Context, agentID string, routes []string) error {
+	_, err := c.serviceClient.TunnelRemoveRoute(ctx, connect.NewRequest(&service.TunnelRouteRequest{AgentId: agentID, Routes: routes}))
+	return err
+}
+
+func (c *Client) ProxyStatus(ctx context.Context) (*service.ProxyStatusResponse, error) {
+	resp, err := c.serviceClient.ProxyStatus(ctx, connect.NewRequest(&service.Empty{}))
+	if err != nil {
+		return nil, err
+	}
+	return resp.Msg, nil
 }

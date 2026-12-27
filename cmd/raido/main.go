@@ -6,6 +6,8 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/fr13n8/raido/app"
+	"github.com/fr13n8/raido/config"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
@@ -25,6 +27,12 @@ func init() {
 		tunnelCmd,
 		proxyCmd,
 	)
+}
+
+func connectService(cmd *cobra.Command, _ []string) error {
+	client := app.NewClient(cmd.Context(), &config.ServiceDialer{ServiceAddress: serviceAddr})
+	cmd.SetContext(context.WithValue(cmd.Context(), app.ClientKey{}, client))
+	return nil
 }
 
 func main() {

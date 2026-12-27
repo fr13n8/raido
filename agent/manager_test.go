@@ -57,8 +57,11 @@ func TestTunnelCommandState(t *testing.T) {
 	if info, err := a.TunnelInfo(); info != nil || err != nil {
 		t.Fatal(info, err)
 	}
-	if err := a.TunnelClose(); err == nil {
+	if err := a.TunnelStop(); err == nil {
 		t.Fatal("stopped a nonexistent tunnel")
+	}
+	if err := a.TunnelRemove(); err == nil {
+		t.Fatal("removed a nonexistent tunnel")
 	}
 	a.tunnel = new(tunnel.Tunnel)
 	if err := a.TunnelStart(t.Context(), []string{"10.1.0.1/32"}); err == nil {

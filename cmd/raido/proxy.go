@@ -1,29 +1,18 @@
 package main
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/fr13n8/raido/app"
-	"github.com/fr13n8/raido/config"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 )
 
 var (
 	proxyCmd = &cobra.Command{
-		Use:   "proxy",
-		Short: "Proxy commands",
-		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			c := app.NewClient(cmd.Context(), &config.ServiceDialer{
-				ServiceAddress: serviceAddr,
-			})
-
-			ctx := context.WithValue(cmd.Context(), app.ClientKey{}, c)
-			cmd.SetContext(ctx)
-
-			return nil
-		},
+		Use:               "proxy",
+		Short:             "Proxy commands",
+		PersistentPreRunE: connectService,
 	}
 
 	proxyStartCmd = &cobra.Command{
@@ -38,6 +27,25 @@ var (
 			}
 
 			log.Info().Msgf("proxy started with cert hash: %X", certHash)
+			return nil
+		},
+	}
+
+	proxyStatusCmd = &cobra.Command{
+		Use:   "status",
+		Short: "Show proxy status, address, and transport",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
+			status, err := c.ProxyStatus(cmd.Context())
+			if err != nil {
+				return fmt.Errorf("get proxy status: %w", err)
+			}
+			if !status.Running {
+				fmt.Fprintln(cmd.OutOrStdout(), "stopped")
+				return nil
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "running  %s  %s\n", status.TransportProtocol, status.ProxyAddress)
 			return nil
 		},
 	}
@@ -64,6 +72,6 @@ func init() {
 	proxyStartCmd.Flags().StringVar(&proxyProtocol, "proxy-protocol", "quic", "Proxy type (e.g., quic, tcp)")
 
 	proxyCmd.AddCommand(
-		proxyStartCmd, proxyStopCmd,
+		proxyStartCmd, proxyStopCmd, proxyStatusCmd,
 	)
 }

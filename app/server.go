@@ -29,11 +29,13 @@ import (
 var _ serviceconnect.RaidoServiceHandler = (*ServiceHandler)(nil)
 
 type ServiceHandler struct {
-	agentManager *agent.Manager
-	proxyMu      sync.Mutex
-	proxyDone    chan struct{}
-	ctx          context.Context
-	proxyCancel  context.CancelFunc
+	agentManager  *agent.Manager
+	proxyMu       sync.Mutex
+	proxyDone     chan struct{}
+	proxyAddress  string
+	proxyProtocol string
+	ctx           context.Context
+	proxyCancel   context.CancelFunc
 	serviceconnect.UnimplementedRaidoServiceHandler
 }
 
@@ -88,6 +90,8 @@ func (s *ServiceHandler) ProxyStart(ctx context.Context, req *connect.Request[pb
 	done := make(chan struct{})
 	s.proxyCancel = cancel
 	s.proxyDone = done
+	s.proxyAddress = srv.Address()
+	s.proxyProtocol = transportProtocol
 	go func() {
 		defer close(done)
 		defer cancel()
@@ -98,6 +102,22 @@ func (s *ServiceHandler) ProxyStart(ctx context.Context, req *connect.Request[pb
 	return connect.NewResponse(&pb.ProxyStartResponse{
 		CertHash: certHash,
 	}), nil
+}
+
+func (s *ServiceHandler) ProxyStatus(context.Context, *connect.Request[pb.Empty]) (*connect.Response[pb.ProxyStatusResponse], error) {
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
+	status := &pb.ProxyStatusResponse{}
+	if s.proxyDone != nil {
+		select {
+		case <-s.proxyDone:
+		default:
+			status.Running = true
+			status.ProxyAddress = s.proxyAddress
+			status.TransportProtocol = s.proxyProtocol
+		}
+	}
+	return connect.NewResponse(status), nil
 }
 
 func (s *ServiceHandler) ProxyStop(ctx context.Context, req *connect.Request[pb.Empty]) (*connect.Response[pb.Empty], error) {
@@ -158,25 +178,31 @@ func (s *ServiceHandler) TunnelStart(ctx context.Context, req *connect.Request[p
 	return connect.NewResponse(&pb.Empty{}), nil
 }
 
-func (s *ServiceHandler) TunnelStop(ctx context.Context, req *connect.Request[pb.TunnelStopRequest]) (*connect.Response[pb.Empty], error) {
-	log.Info().Any("req", req).Msg("AgentTunnelStop()")
+func (s *ServiceHandler) TunnelStop(ctx context.Context, req *connect.Request[pb.AgentRequest]) (*connect.Response[pb.Empty], error) {
+	return s.tunnelAction(req.Msg.AgentId, "stop", (*agent.Agent).TunnelStop)
+}
 
-	id := req.Msg.AgentId
+func (s *ServiceHandler) TunnelRestart(ctx context.Context, req *connect.Request[pb.AgentRequest]) (*connect.Response[pb.Empty], error) {
+	return s.tunnelAction(req.Msg.AgentId, "restart", (*agent.Agent).TunnelRestart)
+}
 
+func (s *ServiceHandler) TunnelRemove(ctx context.Context, req *connect.Request[pb.AgentRequest]) (*connect.Response[pb.Empty], error) {
+	return s.tunnelAction(req.Msg.AgentId, "remove", (*agent.Agent).TunnelRemove)
+}
+
+func (s *ServiceHandler) tunnelAction(id, action string, run func(*agent.Agent) error) (*connect.Response[pb.Empty], error) {
+	log.Info().Str("agent_id", id).Str("action", action).Msg("tunnel action")
 	a := s.agentManager.GetAgent(id)
 	if a == nil {
 		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("agent %q does not exist", id))
 	}
-
-	if err := a.TunnelClose(); err != nil {
-		log.Error().Err(err).Msgf("could not stop tunnel for \"%s\"", id)
-		return nil, fmt.Errorf("could not stop tunnel for %q: %w", id, err)
+	if err := run(a); err != nil {
+		return nil, fmt.Errorf("failed to %s tunnel for %q: %w", action, id, err)
 	}
-
 	return connect.NewResponse(&pb.Empty{}), nil
 }
 
-func (s *ServiceHandler) TunnelAddRoute(ctx context.Context, req *connect.Request[pb.TunnelAddRouteRequest]) (*connect.Response[pb.Empty], error) {
+func (s *ServiceHandler) TunnelAddRoute(ctx context.Context, req *connect.Request[pb.TunnelRouteRequest]) (*connect.Response[pb.Empty], error) {
 	log.Info().Any("req", req).Msg("AgentTunnelAddRoute()")
 
 	id := req.Msg.AgentId
@@ -194,7 +220,7 @@ func (s *ServiceHandler) TunnelAddRoute(ctx context.Context, req *connect.Reques
 	return connect.NewResponse(&pb.Empty{}), nil
 }
 
-func (s *ServiceHandler) TunnelRemoveRoute(ctx context.Context, req *connect.Request[pb.TunnelRemoveRouteRequest]) (*connect.Response[pb.Empty], error) {
+func (s *ServiceHandler) TunnelRemoveRoute(ctx context.Context, req *connect.Request[pb.TunnelRouteRequest]) (*connect.Response[pb.Empty], error) {
 	log.Info().Any("req", req).Msg("AgentTunnelRemoveRoute()")
 
 	id := req.Msg.AgentId
@@ -207,42 +233,6 @@ func (s *ServiceHandler) TunnelRemoveRoute(ctx context.Context, req *connect.Req
 	if err := a.TunnelRemoveRoutes(req.Msg.Routes...); err != nil {
 		log.Error().Err(err).Msgf("failed to remove route from tunnel for \"%s\"", id)
 		return nil, fmt.Errorf("failed to remove route from tunnel for %q: %w", id, err)
-	}
-
-	return connect.NewResponse(&pb.Empty{}), nil
-}
-
-func (s *ServiceHandler) TunnelPause(ctx context.Context, req *connect.Request[pb.TunnelPauseRequest]) (*connect.Response[pb.Empty], error) {
-	log.Info().Any("req", req).Msg("AgentTunnelPause()")
-
-	id := req.Msg.AgentId
-
-	a := s.agentManager.GetAgent(id)
-	if a == nil {
-		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("agent %q does not exist", id))
-	}
-
-	if err := a.TunnelPause(); err != nil {
-		log.Error().Err(err).Msgf("failed to pause tunnel for \"%s\"", id)
-		return nil, fmt.Errorf("failed to pause tunnel for %q: %w", id, err)
-	}
-
-	return connect.NewResponse(&pb.Empty{}), nil
-}
-
-func (s *ServiceHandler) TunnelResume(ctx context.Context, req *connect.Request[pb.TunnelResumeRequest]) (*connect.Response[pb.Empty], error) {
-	log.Info().Any("req", req).Msg("AgentTunnelResume()")
-
-	id := req.Msg.AgentId
-
-	a := s.agentManager.GetAgent(id)
-	if a == nil {
-		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("agent %q does not exist", id))
-	}
-
-	if err := a.TunnelResume(); err != nil {
-		log.Error().Err(err).Msgf("failed to resume tunnel for \"%s\"", id)
-		return nil, fmt.Errorf("failed to resume tunnel for %q: %w", id, err)
 	}
 
 	return connect.NewResponse(&pb.Empty{}), nil
@@ -276,7 +266,7 @@ func (s *ServiceHandler) TunnelList(ctx context.Context, req *connect.Request[pb
 	}), nil
 }
 
-func (s *ServiceHandler) AgentRemove(ctx context.Context, req *connect.Request[pb.AgentRemoveRequest]) (*connect.Response[pb.Empty], error) {
+func (s *ServiceHandler) AgentRemove(ctx context.Context, req *connect.Request[pb.AgentRequest]) (*connect.Response[pb.Empty], error) {
 	log.Info().Any("req", req).Msg("AgentRemove()")
 
 	id := req.Msg.AgentId
