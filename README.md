@@ -86,43 +86,45 @@ On the proxy host, list connected agents and review their advertised routes.
 sudo raido agent list
 ```
 
-<img width="800" alt="Connected agents and their routes" src="./doc/agent_list.gif">
+<img width="800" alt="Listing agents and inspecting one by its ID prefix" src="./doc/agent_list.gif">
 
-Replace `AGENT_ID` with the ID from the list. To select specific destinations, add `--routes 10.2.0.4/32` to the start command.
+Replace `AGENT_ID` with the full ID or a unique prefix from the list. To select specific destinations, add `--routes 10.2.0.4/32` to the start command.
 
 ```sh
 sudo raido tunnel start AGENT_ID
 sudo raido tunnel list
 ```
 
-<img width="800" alt="Starting a tunnel and listing its routes" src="./doc/tunnel.gif">
+<img width="800" alt="Starting a tunnel for 10.2.0.4/32 and checking its status" src="./doc/tunnel.gif">
 
 By default, Raido uses the advertised routes except those that include the agent’s connection address. You can now access the listed destinations from the proxy host.
 
-<img width="800" alt="Accessing a remote destination through the tunnel" src="./doc/result.gif">
+<img width="800" alt="Reaching the private HTTP server before and after stopping and starting the tunnel" src="./doc/result.gif">
 
 ### Manage a tunnel
 
-Use the full agent ID or a unique prefix from `raido agent list`. For example, if the ID begins with `AXVZSE`, you can run the following commands.
+These examples use the agent ID prefix `RSYYWZ` from the recording.
 
 ```sh
 sudo raido proxy status
-sudo raido agent inspect AXVZSE
-sudo raido tunnel inspect AXVZSE
-sudo raido tunnel route list AXVZSE
-sudo raido tunnel route add AXVZSE 10.3.0.0/24
-sudo raido tunnel route remove AXVZSE 10.3.0.0/24
+sudo raido agent inspect RSYYWZ
+sudo raido tunnel inspect RSYYWZ
+sudo raido tunnel route list RSYYWZ
+sudo raido tunnel route add RSYYWZ 10.3.0.0/24
+sudo raido tunnel route remove RSYYWZ 10.3.0.0/24
 ```
 
 `tunnel stop` stops forwarding and keeps the configuration for the current agent session. You can edit routes while stopped. Use `tunnel start` to resume or `tunnel restart` to stop and start in one command.
 
 ```sh
-sudo raido tunnel stop AXVZSE
-sudo raido tunnel start AXVZSE
-sudo raido tunnel restart AXVZSE
+sudo raido tunnel stop RSYYWZ
+sudo raido tunnel start RSYYWZ
+sudo raido tunnel restart RSYYWZ
 ```
 
-`sudo raido tunnel remove AXVZSE` deletes the tunnel and its routes. The agent stays connected. Use `sudo raido agent remove AXVZSE` to disconnect it and remove its tunnel.
+<img width="800" alt="Adding and removing a route, then checking the remaining routes after restart" src="./doc/manage.gif">
+
+`sudo raido tunnel remove RSYYWZ` deletes the tunnel and its routes. The agent stays connected. Use `sudo raido agent remove RSYYWZ` to disconnect it and remove its tunnel.
 
 ## Loopback routing
 
