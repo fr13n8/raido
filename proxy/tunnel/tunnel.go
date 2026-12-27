@@ -2,7 +2,10 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/fr13n8/raido/proxy/transport"
 	"github.com/fr13n8/raido/viface/netstack"
@@ -14,7 +17,8 @@ type Tunnel struct {
 	stack        *netstack.NetStack
 	device       tun.TUNDevice
 	link         *sysnetops.LinkTun
-	activeRoutes []string
+	activeRoutes routes
+	cancel       context.CancelFunc
 }
 
 func NewTunnel(ctx context.Context, conn transport.StreamConn) (*Tunnel, error) {
@@ -24,35 +28,34 @@ func NewTunnel(ctx context.Context, conn transport.StreamConn) (*Tunnel, error) 
 	}
 
 	if err := link.AddLoopbackRoute(); err != nil {
-		return nil, fmt.Errorf("failed to add loopback route: %w", err)
+		return nil, errors.Join(fmt.Errorf("failed to add loopback route: %w", err), link.Destroy())
 	}
 
 	tun, err := tun.Open(link.Name())
 	if err != nil {
-		return nil, fmt.Errorf("failed to open TUN device: %w", err)
+		return nil, errors.Join(fmt.Errorf("failed to open TUN device: %w", err), link.Destroy())
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
 	s, err := netstack.NewNetStack(ctx, tun.Device(), conn)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create network stack: %w", err)
+		cancel()
+		return nil, errors.Join(fmt.Errorf("failed to create network stack: %w", err), tun.Close(), link.Destroy())
 	}
 
 	return &Tunnel{
-		stack:  s,
-		link:   link,
-		device: tun,
+		stack:        s,
+		cancel:       cancel,
+		activeRoutes: make(routes),
+		link:         link,
+		device:       tun,
 	}, nil
 }
 
 func (t *Tunnel) Close() error {
-	t.device.Device().Close()
+	t.cancel()
 	t.stack.Close()
-
-	if err := t.link.Destroy(); err != nil {
-		return fmt.Errorf("failed to destroy TUN device: %w", err)
-	}
-
-	return nil
+	return errors.Join(t.device.Close(), t.link.Destroy())
 }
 
 func (t *Tunnel) Name() string {
@@ -64,38 +67,14 @@ func (t *Tunnel) AddRoutes(routes ...string) error {
 		return fmt.Errorf("tunnel is not initialized")
 	}
 
-	if err := t.link.AddRoutes(routes...); err != nil {
-		return fmt.Errorf("failed to add routes: %w", err)
-	}
-
-	t.activeRoutes = append(t.activeRoutes, routes...)
-
-	return nil
+	return t.activeRoutes.update(true, t.link.AddRoutes, routes...)
 }
 
 func (t *Tunnel) RemoveRoutes(routes ...string) error {
 	if t.link == nil {
 		return fmt.Errorf("tunnel is not initialized")
 	}
-
-	if err := t.link.RemoveRoutes(routes...); err != nil {
-		return fmt.Errorf("failed to remove routes: %w", err)
-	}
-
-	var newRoutes []string
-	for _, r := range t.activeRoutes {
-		for _, route := range routes {
-			if r == route {
-				continue
-			}
-
-			newRoutes = append(newRoutes, r)
-		}
-	}
-
-	t.activeRoutes = newRoutes
-
-	return nil
+	return t.activeRoutes.update(false, t.link.RemoveRoutes, routes...)
 }
 
 func (t *Tunnel) Pause() error {
@@ -115,7 +94,7 @@ func (t *Tunnel) Resume() error {
 		return fmt.Errorf("failed to bring up interface: %w", err)
 	}
 
-	if err := t.AddRoutes(t.activeRoutes...); err != nil {
+	if err := t.link.AddRoutes(slices.Sorted(maps.Keys(t.activeRoutes))...); err != nil {
 		return fmt.Errorf("failed to add active routes: %w", err)
 	}
 

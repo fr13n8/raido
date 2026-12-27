@@ -3,11 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
-	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/lipgloss/table"
+	"charm.land/lipgloss/v2"
+	"charm.land/lipgloss/v2/table"
 	"github.com/fr13n8/raido/app"
 	"github.com/fr13n8/raido/config"
 	"github.com/rs/zerolog/log"
@@ -15,9 +14,8 @@ import (
 )
 
 var (
-	re          = lipgloss.NewRenderer(os.Stdout)
-	HeaderStyle = re.NewStyle().Bold(true).Align(lipgloss.Center)
-	CellStyle   = re.NewStyle().Padding(0, 1)
+	HeaderStyle = lipgloss.NewStyle().Bold(true).Align(lipgloss.Center)
+	CellStyle   = lipgloss.NewStyle().Padding(0, 1)
 	RowStyle    = CellStyle
 	BorderStyle = lipgloss.NewStyle()
 )
@@ -27,7 +25,7 @@ var (
 		Use:   "agent",
 		Short: "Agent commands",
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			c := app.NewClient(context.TODO(), &config.ServiceDialer{
+			c := app.NewClient(cmd.Context(), &config.ServiceDialer{
 				ServiceAddress: serviceAddr,
 			})
 
@@ -41,20 +39,19 @@ var (
 	agentListCmd = &cobra.Command{
 		Use:   "list",
 		Short: "List agents",
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
 
 			agents, err := c.AgentList(cmd.Context())
 			if err != nil {
-				log.Error().Err(err).Msg("failed to get agents")
-				return
+				return fmt.Errorf("failed to get agents: %w", err)
 			}
 
 			t := table.New().
 				Border(lipgloss.NormalBorder()).
 				BorderStyle(BorderStyle).
 				StyleFunc(func(row, col int) lipgloss.Style {
-					if row == 0 {
+					if row == table.HeaderRow {
 						return HeaderStyle
 					}
 
@@ -68,22 +65,23 @@ var (
 				i++
 			}
 
-			fmt.Println(t)
+			lipgloss.Println(t)
+			return nil
 		},
 	}
 
 	agentRemoveCmd = &cobra.Command{
 		Use:   "remove",
 		Short: "Remove agent",
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
 
 			if err := c.AgentRemove(cmd.Context(), agentId); err != nil {
-				log.Error().Err(err).Msg("failed to remove agent")
-				return
+				return fmt.Errorf("failed to remove agent: %w", err)
 			}
 
 			log.Info().Msg("agent successfully removed")
+			return nil
 		},
 	}
 )

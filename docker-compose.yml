@@ -1,23 +1,48 @@
+x-agent-environment: &agent-environment
+  LAB_TRANSPORT: ${RAIDO_LAB_TRANSPORT:-quic}
+  RAIDO_QUIC_STATS: ${RAIDO_QUIC_STATS:-0}
+  RAIDO_AGENT_TOKEN_FILE: /lab/agent.token
+
 services:
   user:
     build:
       context: .
       dockerfile: raido.Dockerfile
     image: raido:latest
-    ports:
-      - "8080:8080"
+    command: ["/bin/sh", "/opt/raido-lab/user.sh"]
+    init: true
+    environment: *agent-environment
+    volumes:
+      - lab-credentials:/lab
+      - lab-certs:/etc/raido
+    healthcheck:
+      test: ["CMD-SHELL", "ip -4 route get 10.2.0.4 | grep -Eq ' dev raido[0-9]+ '"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
     networks:
       exposed:
         ipv4_address: 10.1.0.2
         ipv6_address: fd:1::2
     sysctls:
       - net.ipv6.conf.all.disable_ipv6=0
-    cap_add:
-      - SYS_MODULE
-      - NET_ADMIN
-    environment:
-    - DISPLAY=host.docker.internal:0
   server:
+    hostname: raido-lab-agent
+    init: true
+    restart: unless-stopped
+    environment: *agent-environment
+    volumes:
+      - lab-credentials:/lab:ro
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        until test -s /lab/proxy.sha256; do sleep 1; done
+        exec agent -pa 10.1.0.2:8787 -tp "$$LAB_TRANSPORT" -ch "$$(cat /lab/proxy.sha256)"
     depends_on:
       - user
     image: raido:latest
@@ -30,12 +55,8 @@ services:
         ipv6_address: fd:2::3
     sysctls:
       - net.ipv6.conf.all.disable_ipv6=0
-    cap_add:
-      - SYS_MODULE
-      - NET_ADMIN
-    environment:
-    - DISPLAY=host.docker.internal:0
   private:
+    command: ["python3", "-m", "http.server", "80", "--bind", "10.2.0.4", "--directory", "/srv"]
     depends_on:
       - user
     image: raido:latest
@@ -45,9 +66,20 @@ services:
         ipv6_address: fd:2::4
     sysctls:
       - net.ipv6.conf.all.disable_ipv6=0
-    cap_add:
-      - SYS_MODULE
-      - NET_ADMIN
+
+  iperf:
+    image: raido:latest
+    network_mode: service:private
+    command: ["iperf3", "-s", "-B", "10.2.0.4"]
+    healthcheck:
+      test: ["CMD-SHELL", "ss -ltnH 'sport = :5201' | grep -q LISTEN"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+volumes:
+  lab-credentials:
+  lab-certs:
 
 networks:
   exposed:

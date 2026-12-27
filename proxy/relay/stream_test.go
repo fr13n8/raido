@@ -2,10 +2,13 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
+	"net"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -65,6 +68,9 @@ func (m *mockStream) Close() error {
 	return nil
 }
 
+func (m *mockStream) SetDeadline(time.Time) error { return nil }
+func (m *mockStream) CloseWrite() error           { return nil }
+
 func TestPipeBidirectional(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -100,7 +106,7 @@ func TestPipeBidirectional(t *testing.T) {
 			var wg sync.WaitGroup
 
 			wg.Go(func() {
-				err := PipeBidirectional(downstream, upstream)
+				err := Pipe(t.Context(), downstream, upstream)
 				if tt.expectError && err == nil {
 					t.Error("expected error but got nil")
 				}
@@ -178,51 +184,136 @@ func TestCopy(t *testing.T) {
 	}
 }
 
-func TestUnidirectionalStream(t *testing.T) {
-	tests := []struct {
-		name        string
-		data        []byte
-		injectError error
-		expectError bool
-	}{
-		{
-			name:        "Normal operation",
-			data:        []byte("test data"),
-			expectError: false,
-		},
-		{
-			name:        "Handle network error",
-			data:        []byte("test data"),
-			injectError: errors.New("use of closed network connection"),
-			expectError: true,
-		},
+type pipeEnd struct{ net.Conn }
+
+func (p pipeEnd) CloseWrite() error { return nil }
+
+func TestCancellation(t *testing.T) {
+	for _, udp := range []bool{false, true} {
+		a, peerA := net.Pipe()
+		b, peerB := net.Pipe()
+		defer a.Close()
+		defer b.Close()
+		defer peerA.Close()
+		defer peerB.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			if udp {
+				done <- PipeUDP(ctx, a, b)
+			} else {
+				done <- Pipe(ctx, pipeEnd{a}, pipeEnd{b})
+			}
+		}()
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatal("relay remained blocked")
+		}
 	}
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			src := newMockStream(tt.data)
-			dst := newMockStream(nil)
+type datagrams [][]byte
 
-			if tt.injectError != nil {
-				src.readErr = tt.injectError
+func (d *datagrams) Read(p []byte) (int, error) {
+	if len(*d) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, (*d)[0])
+	*d = (*d)[1:]
+	return n, nil
+}
+func (d *datagrams) Write(p []byte) (int, error) {
+	*d = append(*d, bytes.Clone(p))
+	return len(p), nil
+}
+
+func TestPackets(t *testing.T) {
+	want := datagrams{[]byte("hello"), {}, bytes.Repeat([]byte{123}, 65507), []byte("world")}
+	input := want
+	var buf bytes.Buffer
+	noop := func() {}
+	if err := framePackets(&buf, &input, noop); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []io.Reader{bytes.NewReader(buf.Bytes()), iotest.OneByteReader(&buf)} {
+		var got datagrams
+		if err := unframePackets(&got, r, noop); err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("got %d packets", len(got))
+		}
+		for i := range want {
+			if !bytes.Equal(got[i], want[i]) {
+				t.Fatalf("packet %d differs", i)
 			}
+		}
+	}
+	for _, raw := range [][]byte{{1}, {0, 1}, {0, 2, 1}} {
+		if err := unframePackets(io.Discard, bytes.NewReader(raw), noop); err != io.ErrUnexpectedEOF {
+			t.Fatal(err)
+		}
+	}
+}
 
-			done := make(chan struct{})
-			go func() {
-				unidirectionalStream(dst, src, "test")
-				close(done)
-			}()
+func BenchmarkBulk(b *testing.B) {
+	payload := make([]byte, 1<<20)
+	src := bytes.NewReader(payload)
+	dst := bytes.NewBuffer(make([]byte, 0, len(payload)))
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	for b.Loop() {
+		src.Reset(payload)
+		dst.Reset()
+		if _, err := Copy(dst, src); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
 
-			select {
-			case <-done:
-				// Success
-			case <-time.After(time.Second):
-				t.Error("unidirectionalStream did not complete in time")
-			}
+// A request sender can finish writing before the target begins its reply.
+type halfPipe struct {
+	*io.PipeReader
+	*io.PipeWriter
+}
 
-			if !tt.expectError && !bytes.Equal(dst.writeData, tt.data) {
-				t.Errorf("data was not copied correctly.\nwant: %v\ngot: %v", tt.data, dst.writeData)
-			}
-		})
+func (p halfPipe) CloseWrite() error           { return p.PipeWriter.Close() }
+func (p halfPipe) Close() error                { return errors.Join(p.PipeReader.Close(), p.PipeWriter.Close()) }
+func (p halfPipe) SetDeadline(time.Time) error { return p.Close() }
+func pipePair() (halfPipe, halfPipe) {
+	a, b := io.Pipe()
+	c, d := io.Pipe()
+	return halfPipe{a, d}, halfPipe{c, b}
+}
+func TestHalfClose(t *testing.T) {
+	client, left := pipePair()
+	right, target := pipePair()
+	defer client.Close()
+	defer target.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- Pipe(ctx, left, right) }()
+	go func() {
+		data, err := io.ReadAll(target)
+		if err != nil || string(data) != "request" {
+			target.Close()
+			return
+		}
+		io.WriteString(target, "response")
+		target.CloseWrite()
+	}()
+	if _, err := io.WriteString(client, "request"); err != nil {
+		t.Fatal(err)
+	}
+	client.CloseWrite()
+	got, err := io.ReadAll(client)
+	if err != nil || string(got) != "response" {
+		t.Fatal(string(got), err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

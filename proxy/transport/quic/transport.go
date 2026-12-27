@@ -3,6 +3,8 @@ package quic
 import (
 	"context"
 	"crypto/tls"
+	"errors"
+	"io"
 	"net"
 
 	"github.com/fr13n8/raido/proxy/transport"
@@ -26,13 +28,14 @@ func (t *QUICTransport) Dial(ctx context.Context, addr string) (transport.Stream
 		return nil, err
 	}
 
-	streamConn := &QUICStreamConn{conn: conn}
-	streamConn.streamPool = transport.NewStreamPool(16, streamConn)
-	return streamConn, nil
+	return newStreamConn(conn), nil
 }
 
 func (t *QUICTransport) Listen(ctx context.Context, addr string) (transport.StreamListener, error) {
-	listener, err := quic.ListenAddr(addr, t.tlsConfig, t.quicConfig)
+	cfg := t.quicConfig.Clone()
+	// Only the proxy initiates streams.
+	cfg.MaxIncomingStreams = -1
+	listener, err := quic.ListenAddr(addr, t.tlsConfig, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -41,16 +44,29 @@ func (t *QUICTransport) Listen(ctx context.Context, addr string) (transport.Stre
 
 // QUICStreamConn wraps a quic.Connection as a StreamConn.
 type QUICStreamConn struct {
-	conn       *quic.Conn
-	streamPool *transport.StreamPool
+	conn *quic.Conn
 }
 
+func (c *QUICStreamConn) RemoteAddr() net.Addr { return c.conn.RemoteAddr() }
+
 func (c *QUICStreamConn) OpenStream(ctx context.Context) (transport.Stream, error) {
-	return c.conn.OpenStreamSync(ctx)
+	s, err := c.conn.OpenStreamSync(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return stream{s}, nil
 }
 
 func (c *QUICStreamConn) AcceptStream(ctx context.Context) (transport.Stream, error) {
-	return c.conn.AcceptStream(ctx)
+	s, err := c.conn.AcceptStream(ctx)
+	if err != nil {
+		var appErr *quic.ApplicationError
+		if errors.As(err, &appErr) && appErr.ErrorCode == 0 {
+			return nil, io.EOF
+		}
+		return nil, err
+	}
+	return stream{s}, nil
 }
 
 func (c *QUICStreamConn) Close() error {
@@ -59,14 +75,6 @@ func (c *QUICStreamConn) Close() error {
 
 func (c *QUICStreamConn) CloseWithError(code uint64, reason string) error {
 	return c.conn.CloseWithError(quic.ApplicationErrorCode(code), reason)
-}
-
-func (c *QUICStreamConn) GetStream(ctx context.Context) (transport.Stream, error) {
-	return c.streamPool.Get(ctx)
-}
-
-func (c *QUICStreamConn) PutStream(stream transport.Stream) {
-	c.streamPool.Put(stream)
 }
 
 // QUICStreamListener wraps a quic.Listener as a StreamListener.
@@ -80,9 +88,7 @@ func (l *QUICStreamListener) Accept(ctx context.Context) (transport.StreamConn, 
 		return nil, err
 	}
 
-	streamConn := &QUICStreamConn{conn: conn}
-	streamConn.streamPool = transport.NewStreamPool(16, streamConn)
-	return streamConn, nil
+	return newStreamConn(conn), nil
 }
 
 func (l *QUICStreamListener) Close() error {
@@ -91,4 +97,13 @@ func (l *QUICStreamListener) Close() error {
 
 func (l *QUICStreamListener) Addr() net.Addr {
 	return l.listener.Addr()
+}
+
+// QUIC Close sends FIN on the write side only.
+type stream struct{ *quic.Stream }
+
+func (s stream) CloseWrite() error { return s.Stream.Close() }
+func (s stream) Close() error {
+	s.CancelRead(0)
+	return s.Stream.Close()
 }

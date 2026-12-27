@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
@@ -11,27 +12,22 @@ var (
 	serviceUninstallCmd = &cobra.Command{
 		Use:   "uninstall",
 		Short: "Uninstall service",
-		Run: func(cmd *cobra.Command, args []string) {
-			log.Info().Msg("unistalling service")
+		RunE: func(cmd *cobra.Command, args []string) error {
+			log.Info().Msg("uninstalling service")
 
 			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
 			s, err := newSVC(newProgram(ctx, cancel), newSVCConfig())
 			if err != nil {
-				log.Error().Err(err).Msg("failed to create service service")
-				return
+				return fmt.Errorf("failed to create service: %w", err)
 			}
 
-			// if err := s.Stop(); err != nil {
-			// 	log.Error().Err(err).Msg("failed to stop service")
-			// 	return
-			// }
-
 			if err := s.Uninstall(); err != nil {
-				log.Error().Err(err).Msg("failed to uninstall service")
-				return
+				return fmt.Errorf("failed to uninstall service: %w", err)
 			}
 
 			log.Info().Msg("service successfully uninstalled")
+			return nil
 		},
 	}
 )

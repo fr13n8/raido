@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"flag"
 	"fmt"
@@ -27,7 +26,7 @@ import (
 func main() {
 	flagSet := flag.NewFlagSet("agent", flag.ExitOnError)
 	proxyAddress := flagSet.String("pa", "", "relay address to connect to (e.g., 192.168.100.7:3333)")
-	insecureSkipVerify := flagSet.Bool("isk", false, "skip TLS certficate verification")
+	insecureSkipVerify := flagSet.Bool("isk", false, "skip TLS certificate verification")
 	certHash := flagSet.String("ch", "", "certificate hash for accepting self-signed certificates")
 	transportProtocol := flagSet.String("tp", "quic", "transport protocol (quic, tcp)")
 
@@ -51,7 +50,6 @@ Flags:`)
 		FormatTimestamp: func(i any) string {
 			return ""
 		},
-		// TimeFormat: time.RFC3339,
 	})
 
 	if *proxyAddress == "" {
@@ -68,26 +66,33 @@ Flags:`)
 		ServerName:         host,
 		InsecureSkipVerify: *insecureSkipVerify,
 	}
+	var pin []byte
 	if *certHash != "" {
-		tlsConfig.InsecureSkipVerify = true
-		tlsConfig.VerifyPeerCertificate = func(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
-			crtFingerprint := sha256.Sum256(rawCerts[0])
-			crtMatch, err := hex.DecodeString(*certHash)
-			if err != nil {
-				return fmt.Errorf("failed to decode certificate hash: %w", err)
-			}
-			if !bytes.Equal(crtMatch, crtFingerprint[:]) {
-				return fmt.Errorf("certificate hash mismatch %x != %x", crtMatch, crtFingerprint[:])
-			}
-			return nil
+		pin, err = hex.DecodeString(*certHash)
+		if err != nil || len(pin) != sha256.Size {
+			log.Fatal().Msg("expected a SHA-256 certificate hash in hex")
 		}
+		// With a pin, the leaf hash authenticates the self-signed proxy.
+		tlsConfig.InsecureSkipVerify = true
+	}
+	tlsConfig.VerifyConnection = func(state tls.ConnectionState) error {
+		if err := protocol.VerifyVersion(state); err != nil {
+			return err
+		}
+		if pin != nil {
+			if len(state.PeerCertificates) == 0 {
+				return fmt.Errorf("missing proxy certificate")
+			}
+			sum := sha256.Sum256(state.PeerCertificates[0].Raw)
+			if !bytes.Equal(pin, sum[:]) {
+				return fmt.Errorf("certificate hash mismatch")
+			}
+		}
+		return nil
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-ctx.Done()
-		stop()
-	}()
+	defer stop()
 
 	var transportImpl transport.Transport
 	switch *transportProtocol {
@@ -100,15 +105,17 @@ Flags:`)
 		return
 	}
 
-	d := proxy.NewDialer(ctx, transportImpl, *proxyAddress)
-
-	// go func() {
-	// 	http.Handle("/prometheus", promhttp.Handler())
-	// 	log.Fatal().Err(http.ListenAndServe("0.0.0.0:5001", nil)).Send()
-	// }()
+	token, err := protocol.LoadToken()
+	if err != nil {
+		log.Fatal().Err(err).Msg("read registration secret")
+	}
+	if token != (protocol.Token{}) && *insecureSkipVerify && pin == nil {
+		log.Fatal().Msg("agent token requires proxy certificate verification")
+	}
+	d := proxy.NewDialer(transportImpl, *proxyAddress, token)
 
 	if err := d.Run(ctx); err != nil {
-		log.Error().Err(err).Msgf("failed to run dialer")
+		log.Fatal().Err(err).Msg("failed to run dialer")
 		return
 	}
 

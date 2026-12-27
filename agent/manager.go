@@ -1,8 +1,8 @@
 package agent
 
 import (
-	"errors"
 	"fmt"
+	"maps"
 	"sync"
 )
 
@@ -11,17 +11,8 @@ type Manager struct {
 	rwMutex sync.RWMutex
 }
 
-var once sync.Once
-var instance *Manager
-
 func NewAgentManager() *Manager {
-	once.Do(func() {
-		instance = &Manager{
-			agents: make(map[string]*Agent),
-		}
-	})
-
-	return instance
+	return &Manager{agents: make(map[string]*Agent)}
 }
 
 func (m *Manager) GetAgent(id string) *Agent {
@@ -33,9 +24,9 @@ func (m *Manager) GetAgent(id string) *Agent {
 
 func (m *Manager) RemoveAgent(id string) error {
 	m.rwMutex.Lock()
-	defer m.rwMutex.Unlock()
-
 	a, ok := m.agents[id]
+	delete(m.agents, id)
+	m.rwMutex.Unlock()
 	if !ok {
 		return nil
 	}
@@ -43,8 +34,6 @@ func (m *Manager) RemoveAgent(id string) error {
 	if err := a.Close(); err != nil {
 		return fmt.Errorf("failed to close agent: %w", err)
 	}
-
-	delete(m.agents, id)
 
 	return nil
 }
@@ -58,37 +47,8 @@ func (m *Manager) AddAgent(a *Agent) *Agent {
 	return m.agents[a.ID]
 }
 
-func (m *Manager) Cleanup() error {
-	m.rwMutex.Lock()
-	defer m.rwMutex.Unlock()
-
-	var errs []error
-
-	wg := sync.WaitGroup{}
-	for id, a := range m.agents {
-		wg.Add(1)
-		go func(id string, a *Agent) {
-			defer wg.Done()
-			if err := a.Close(); err != nil {
-				errs = append(errs, fmt.Errorf("failed to close agent %s: %s", id, err))
-			}
-		}(id, a)
-
-		delete(m.agents, id)
-	}
-
-	wg.Wait()
-
-	if len(errs) > 0 {
-		return fmt.Errorf("errors during cleanup: %w", errors.Join(errs...))
-	}
-
-	return nil
-}
-
-func (cm *Manager) GetAllAgents() map[string]*Agent {
-	cm.rwMutex.Lock()
-	defer cm.rwMutex.Unlock()
-
-	return cm.agents
+func (m *Manager) GetAllAgents() map[string]*Agent {
+	m.rwMutex.RLock()
+	defer m.rwMutex.RUnlock()
+	return maps.Clone(m.agents)
 }

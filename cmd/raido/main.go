@@ -36,10 +36,7 @@ func main() {
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	go func() {
-		<-ctx.Done()
-		stop()
-	}()
+	defer stop()
 
 	if err := rootCmd.ExecuteContext(ctx); err != nil {
 		os.Exit(1)

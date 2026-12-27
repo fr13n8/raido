@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/kardianos/service"
 	"github.com/rs/zerolog/log"
@@ -9,140 +10,135 @@ import (
 )
 
 var (
+	runLogFile      string
 	serviceStartCmd = &cobra.Command{
 		Use:   "start",
 		Short: "Start service",
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := initLogger("console"); err != nil {
-				log.Error().Err(err).Msg("failed to initialize logger")
-				return
+				return fmt.Errorf("failed to initialize logger: %w", err)
 			}
 
 			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
 			s, err := newSVC(newProgram(ctx, cancel), newSVCConfig())
 			if err != nil {
-				log.Error().Err(err).Msg("failed to create service service")
-				return
+				return fmt.Errorf("failed to create service: %w", err)
 			}
 
 			if err := s.Start(); err != nil {
-				log.Error().Err(err).Msg("failed to start service")
-				return
+				return fmt.Errorf("failed to start service: %w", err)
 			}
 
 			log.Info().Msg("service started")
+			return nil
 		},
 	}
 
 	serviceRunCmd = &cobra.Command{
 		Use:   "run",
 		Short: "Run service in foreground mode",
-		Run: func(cmd *cobra.Command, args []string) {
-			if err := initLogger(logFile); err != nil {
-				log.Error().Err(err).Msg("failed to initialize logger")
-				return
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := initLogger(runLogFile); err != nil {
+				return fmt.Errorf("failed to initialize logger: %w", err)
 			}
 
 			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
 			s, err := newSVC(newProgram(ctx, cancel), newSVCConfig())
 			if err != nil {
-				log.Error().Err(err).Msg("failed to create service service")
-				return
+				return fmt.Errorf("failed to create service: %w", err)
 			}
 
 			if err := s.Run(); err != nil {
-				log.Error().Err(err).Msg("failed to run service")
-				return
+				return fmt.Errorf("failed to run service: %w", err)
 			}
+			return nil
 		},
 	}
 
 	serviceStopCmd = &cobra.Command{
 		Use:   "stop",
 		Short: "Stop service",
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := initLogger("console"); err != nil {
-				log.Error().Err(err).Msg("failed to initialize logger")
-				return
+				return fmt.Errorf("failed to initialize logger: %w", err)
 			}
 
 			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
 			s, err := newSVC(newProgram(ctx, cancel), newSVCConfig())
 			if err != nil {
-				log.Error().Err(err).Msg("failed to create service service")
-				return
+				return fmt.Errorf("failed to create service: %w", err)
 			}
 
 			if err := s.Stop(); err != nil {
-				log.Error().Err(err).Msg("failed to stop service")
-				return
+				return fmt.Errorf("failed to stop service: %w", err)
 			}
 
 			log.Info().Msg("service stopped")
+			return nil
 		},
 	}
 
 	serviceRestartCmd = &cobra.Command{
 		Use:   "restart",
 		Short: "Restart service",
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := initLogger("console"); err != nil {
-				log.Error().Err(err).Msg("failed to initialize logger")
-				return
+				return fmt.Errorf("failed to initialize logger: %w", err)
 			}
 
 			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
 			s, err := newSVC(newProgram(ctx, cancel), newSVCConfig())
 			if err != nil {
-				log.Error().Err(err).Msg("failed to create service service")
-				return
+				return fmt.Errorf("failed to create service: %w", err)
 			}
 
 			if err := s.Restart(); err != nil {
-				log.Error().Err(err).Msg("failed to restart service")
-				return
+				return fmt.Errorf("failed to restart service: %w", err)
 			}
 
 			log.Info().Msg("service restarted")
+			return nil
 		},
 	}
 
 	serviceStatusCmd = &cobra.Command{
 		Use:   "status",
 		Short: "Service status",
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := initLogger("console"); err != nil {
-				log.Error().Err(err).Msg("failed to initialize logger")
-				return
+				return fmt.Errorf("failed to initialize logger: %w", err)
 			}
 
 			ctx, cancel := context.WithCancel(cmd.Context())
+			defer cancel()
 			s, err := newSVC(newProgram(ctx, cancel), newSVCConfig())
 			if err != nil {
-				log.Error().Err(err).Msg("failed to create service service")
-				return
+				return fmt.Errorf("failed to create service: %w", err)
 			}
 
 			status, err := s.Status()
 			if err != nil {
-				log.Error().Err(err).Msg("failed to get service status")
-				return
+				return fmt.Errorf("failed to get service status: %w", err)
 			}
 
 			if status == service.StatusRunning {
 				log.Info().Msg("service is running")
-				return
+				return nil
 			}
 			if status == service.StatusStopped {
 				log.Info().Msg("service is stopped")
-				return
+				return nil
 			}
 
-			log.Error().Msg("service is in unknown state")
+			return fmt.Errorf("unknown service status %d", status)
 		},
 	}
 )
 
 func init() {
-	serviceRunCmd.Flags().StringVar(&logFile, "log-file", defaultLogFile, "log file path, if set \"console\" then will use console output")
+	serviceRunCmd.Flags().StringVar(&runLogFile, "log-file", "console", "Foreground log destination (console or a file path)")
 }

@@ -26,7 +26,7 @@ func Open(name string) (TUNDevice, error) {
 	}
 
 	// Retrieve the MTU of the network interface.
-	_mtu, err := rawfile.GetMTU(name)
+	mtu, err := rawfile.GetMTU(name)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get MTU of interface \"%s\": %w", name, err)
 	}
@@ -37,14 +37,9 @@ func Open(name string) (TUNDevice, error) {
 		return nil, fmt.Errorf("failed to open TUN interface \"%s\": %w", name, err)
 	}
 
-	// Create a new LinkEndpoint using the fdbased package, setting options for performance.
-	lep, err := fdbased.New(&fdbased.Options{
-		FDs:                []int{fd},        // File descriptor for the TUN interface.
-		MTU:                _mtu,             // MTU of the device.
-		EthernetHeader:     false,            // TUN devices don't use Ethernet headers.
-		PacketDispatchMode: fdbased.RecvMMsg, // Use MMsg for high throughput packet processing.
-		GSOMaxSize:         65536,            // Enable GSO to batch packets for higher throughput.
-	})
+	// A TUN file descriptor uses gVisor's readv path. Socket-only
+	// batching and host GSO options have no effect on this device.
+	lep, err := fdbased.New(&fdbased.Options{FDs: []int{fd}, MTU: mtu})
 	if err != nil {
 		// Ensure the fd is closed on error.
 		unix.Close(fd)
@@ -53,7 +48,7 @@ func Open(name string) (TUNDevice, error) {
 
 	return &NetTun{
 		name: name,
-		mtu:  _mtu,
+		mtu:  mtu,
 		fd:   fd,
 		ep:   lep,
 	}, nil
