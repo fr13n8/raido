@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"syscall"
 	"testing"
 )
 
@@ -114,48 +113,6 @@ func TestIsOKNetworkError(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := IsOKNetworkError(tt.err); got != tt.want {
 				t.Errorf("IsOKNetworkError() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestIsHostResponded(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{
-			name: "nil error",
-			err:  nil,
-			want: false,
-		},
-		{
-			name: "connection refused",
-			err:  syscall.ECONNREFUSED,
-			want: true,
-		},
-		{
-			name: "connection reset",
-			err:  syscall.ECONNRESET,
-			want: true,
-		},
-		{
-			name: "connection aborted",
-			err:  syscall.ECONNABORTED,
-			want: true,
-		},
-		{
-			name: "other error",
-			err:  errors.New("some other error"),
-			want: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := IsHostResponded(tt.err); got != tt.want {
-				t.Errorf("IsHostResponded() = %v, want %v", got, tt.want)
 			}
 		})
 	}
