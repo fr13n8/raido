@@ -92,7 +92,13 @@ func (a *Agent) TunnelStart(ctx context.Context, routes []string) error {
 		return err
 	}
 	if a.tunnel != nil {
-		return fmt.Errorf("tunnel already exists, use resume or edit its routes")
+		if len(routes) != 0 {
+			return fmt.Errorf("tunnel already exists, use tunnel route add or tunnel route remove to edit its routes")
+		}
+		if a.tunnel.Status() != "down" {
+			return fmt.Errorf("tunnel is already running")
+		}
+		return a.tunnel.Start()
 	}
 
 	routes, err := selectRoutes(a.conn.RemoteAddr(), a.routes, routes)
@@ -113,7 +119,7 @@ func (a *Agent) TunnelStart(ctx context.Context, routes []string) error {
 	return nil
 }
 
-func (a *Agent) TunnelClose() error {
+func (a *Agent) TunnelRemove() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -159,7 +165,7 @@ func (a *Agent) TunnelRemoveRoutes(routes ...string) error {
 	return a.tunnel.RemoveRoutes(routes...)
 }
 
-func (a *Agent) TunnelPause() error {
+func (a *Agent) TunnelStop() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
@@ -167,18 +173,21 @@ func (a *Agent) TunnelPause() error {
 		return fmt.Errorf("tunnel is not initialized")
 	}
 
-	return a.tunnel.Pause()
+	return a.tunnel.Stop()
 }
 
-func (a *Agent) TunnelResume() error {
+// TunnelRestart holds the agent lock across both transitions so a concurrent
+// remove or route edit cannot change the tunnel between stop and start.
+func (a *Agent) TunnelRestart() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-
 	if a.tunnel == nil {
 		return fmt.Errorf("tunnel is not initialized")
 	}
-
-	return a.tunnel.Resume()
+	if err := a.tunnel.Stop(); err != nil {
+		return err
+	}
+	return a.tunnel.Start()
 }
 
 type TunnelInfo struct {

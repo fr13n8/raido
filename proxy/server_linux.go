@@ -35,6 +35,10 @@ func NewServer(ctx context.Context, tr transport.Transport, address string, mana
 	return &Server{listener: listener, agentManager: manager, token: token}, nil
 }
 
+func (s *Server) Address() string {
+	return s.listener.Addr().String()
+}
+
 func (s *Server) Listen(ctx context.Context) error {
 	log.Info().Stringer("addr", s.listener.Addr()).Msg("proxy server started")
 	ctx, cancel := context.WithCancel(ctx)

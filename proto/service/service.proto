@@ -5,22 +5,26 @@ package service;
 service RaidoService {
   rpc ProxyStart(ProxyStartRequest) returns (ProxyStartResponse) {}
   rpc ProxyStop(Empty) returns (Empty) {}
+  rpc ProxyStatus(Empty) returns (ProxyStatusResponse) {}
 
   rpc AgentList(Empty) returns (AgentListResponse) {}
-  rpc AgentRemove(AgentRemoveRequest) returns (Empty) {}
+  rpc AgentRemove(AgentRequest) returns (Empty) {}
 
   rpc TunnelList(Empty) returns (TunnelListResponse) {}
+  // Create a tunnel with initial routes or start a stopped tunnel with its saved routes.
   rpc TunnelStart(TunnelStartRequest) returns (Empty) {}
-  rpc TunnelStop(TunnelStopRequest) returns (Empty) {}
-  rpc TunnelPause(TunnelPauseRequest) returns (Empty) {}
-  rpc TunnelResume(TunnelResumeRequest) returns (Empty) {}
-  rpc TunnelAddRoute(TunnelAddRouteRequest) returns (Empty) {}
-  rpc TunnelRemoveRoute(TunnelRemoveRouteRequest) returns (Empty) {}
+  // Stop forwarding and retain the tunnel configuration.
+  rpc TunnelStop(AgentRequest) returns (Empty) {}
+  rpc TunnelRestart(AgentRequest) returns (Empty) {}
+  // Destroy the tunnel and its routes without disconnecting the agent.
+  rpc TunnelRemove(AgentRequest) returns (Empty) {}
+  rpc TunnelAddRoute(TunnelRouteRequest) returns (Empty) {}
+  rpc TunnelRemoveRoute(TunnelRouteRequest) returns (Empty) {}
 }
 
 message Empty {}
 
-message AgentRemoveRequest {
+message AgentRequest {
   string agent_id = 1;
 }
 
@@ -31,6 +35,12 @@ message ProxyStartRequest {
 
 message ProxyStartResponse {
   bytes cert_hash = 1;
+}
+
+message ProxyStatusResponse {
+  bool running = 1;
+  string proxy_address = 2;
+  string transport_protocol = 3;
 }
 
 message AgentListResponse {
@@ -59,24 +69,7 @@ message TunnelStartRequest {
   repeated string routes = 2;
 }
 
-message TunnelStopRequest {
-  string agent_id = 1;
-}
-
-message TunnelPauseRequest {
-  string agent_id = 1;
-}
-
-message TunnelResumeRequest {
-  string agent_id = 1;
-}
-
-message TunnelAddRouteRequest {
-  string agent_id = 1;
-  repeated string routes = 2;
-}
-
-message TunnelRemoveRouteRequest {
+message TunnelRouteRequest {
   string agent_id = 1;
   repeated string routes = 2;
 }

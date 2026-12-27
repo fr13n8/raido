@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -10,8 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/table"
 	"github.com/fr13n8/raido/app"
-	"github.com/fr13n8/raido/config"
-	"github.com/rs/zerolog/log"
+	pb "github.com/fr13n8/raido/proto/service"
 	"github.com/spf13/cobra"
 )
 
@@ -24,18 +22,9 @@ var (
 
 var (
 	agentCmd = &cobra.Command{
-		Use:   "agent",
-		Short: "Agent commands",
-		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			c := app.NewClient(cmd.Context(), &config.ServiceDialer{
-				ServiceAddress: serviceAddr,
-			})
-
-			ctx := context.WithValue(cmd.Context(), app.ClientKey{}, c)
-			cmd.SetContext(ctx)
-
-			return nil
-		},
+		Use:               "agent",
+		Short:             "Agent commands",
+		PersistentPreRunE: connectService,
 	}
 
 	agentListCmd = &cobra.Command{
@@ -71,30 +60,88 @@ var (
 			return nil
 		},
 	}
-
-	agentRemoveCmd = &cobra.Command{
-		Use:   "remove",
-		Short: "Remove agent",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
-
-			if err := c.AgentRemove(cmd.Context(), agentId); err != nil {
-				return fmt.Errorf("failed to remove agent: %w", err)
-			}
-
-			log.Info().Msg("agent successfully removed")
-			return nil
-		},
-	}
 )
 
 func init() {
-	agentRemoveCmd.Flags().StringVar(&agentId, "agent-id", "", "Agent ID to remove")
-	agentRemoveCmd.MarkFlagRequired("agent-id")
-
 	agentCmd.AddCommand(
 		agentListCmd,
-		agentRemoveCmd,
+		agentCommand("inspect", "Show hostname and advertised routes", inspectAgent),
+		agentCommand("remove", "Disconnect the agent and remove its tunnel", removeAgent),
 	)
+}
+
+type selectedAgent struct {
+	id     string
+	info   *pb.Agent
+	client *app.Client
+}
+
+func inspectAgent(cmd *cobra.Command, a selectedAgent) error {
+	out := cmd.OutOrStdout()
+	fmt.Fprintf(out, "Agent ID    %s\nHostname    %s\nAdvertised routes\n", a.id, a.info.Name)
+	for _, route := range a.info.Routes {
+		fmt.Fprintln(out, " ", route)
+	}
+	return nil
+}
+
+func removeAgent(cmd *cobra.Command, a selectedAgent) error {
+	if err := a.client.AgentRemove(cmd.Context(), a.id); err != nil {
+		return err
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), "Agent removed", a.id)
+	return nil
+}
+
+// Resolve against all connected agents, even for commands that only act on
+// tunnels. Send the full session ID so a reconnect cannot retarget a command.
+func resolveAgentID(agents map[string]*pb.Agent, prefix string) (string, error) {
+	prefix = strings.ToUpper(strings.TrimSpace(prefix))
+	if prefix == "" {
+		return "", fmt.Errorf("agent ID is required")
+	}
+	if _, ok := agents[prefix]; ok {
+		return prefix, nil
+	}
+	var match string
+	for id := range agents {
+		if strings.HasPrefix(id, prefix) {
+			if match != "" {
+				return "", fmt.Errorf("ambiguous agent ID %q, use a longer prefix", prefix)
+			}
+			match = id
+		}
+	}
+	if match == "" {
+		return "", fmt.Errorf("no connected agent matches %q", prefix)
+	}
+	return match, nil
+}
+
+func lookupAgent(cmd *cobra.Command, prefix string) (selectedAgent, error) {
+	client := cmd.Context().Value(app.ClientKey{}).(*app.Client)
+	agents, err := client.AgentList(cmd.Context())
+	if err != nil {
+		return selectedAgent{}, err
+	}
+	id, err := resolveAgentID(agents, prefix)
+	if err != nil {
+		return selectedAgent{}, err
+	}
+	return selectedAgent{id: id, info: agents[id], client: client}, nil
+}
+
+func agentCommand(name, short string, run func(*cobra.Command, selectedAgent) error) *cobra.Command {
+	return &cobra.Command{
+		Use:   name + " AGENT_ID",
+		Short: short,
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			a, err := lookupAgent(cmd, args[0])
+			if err != nil {
+				return err
+			}
+			return run(cmd, a)
+		},
+	}
 }

@@ -15,8 +15,6 @@ var (
 	proxyAddr     string
 	proxyProtocol string
 	serviceAddr   = "unix:///var/run/raido.sock"
-	agentId       string
-	routes        []string
 )
 
 var (

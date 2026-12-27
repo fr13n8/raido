@@ -30,6 +30,18 @@ func TestService(t *testing.T) {
 	if err := client.TunnelStart(ctx, "missing", nil); connect.CodeOf(err) != connect.CodeNotFound {
 		t.Fatalf("start missing agent: %v", err)
 	}
+	for action, run := range map[string]func(context.Context, string) error{
+		"stop":    client.TunnelStop,
+		"restart": client.TunnelRestart,
+		"remove":  client.TunnelRemove,
+	} {
+		if err := run(ctx, "missing"); connect.CodeOf(err) != connect.CodeNotFound {
+			t.Fatalf("%s tunnel for missing agent: %v", action, err)
+		}
+	}
+	if status, err := client.ProxyStatus(ctx); err != nil || status.Running {
+		t.Fatalf("idle proxy status %v, error %v", status, err)
+	}
 	if err := client.ProxyStop(ctx); err != nil {
 		t.Fatal(err)
 	}

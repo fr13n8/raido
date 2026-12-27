@@ -32,7 +32,7 @@ func (r routes) update(add bool, apply func(...string) error, values ...string) 
 		if _, owned := r[key]; !add && !owned {
 			continue
 		}
-		// A paused tunnel only records the edit for resume.
+		// A stopped tunnel records the edit for the next start.
 		if apply != nil {
 			if err := apply(key); err != nil {
 				errs = append(errs, err)
