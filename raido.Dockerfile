@@ -1,24 +1,15 @@
-FROM golang:1.23
+FROM golang:1.27.5 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN make raido OUTPUT=/out/raido && make agent OUTPUT=/out/agent
 
-RUN apt-get update -y && apt-get upgrade -y
-RUN apt-get install net-tools iproute2 iperf3 -y
-
-WORKDIR /raido
-COPY ./go.mod ./go.sum ./
-RUN go mod download -x
-
-COPY . /raido
-
-RUN mkdir bin
-
-RUN make raido OUTPUT=./bin/raido
-RUN make agent OUTPUT=./bin/agent
-
-ENV PATH="$PATH:/raido/bin"
-
-RUN sysctl net.core.rmem_max=7500000
-RUN sysctl net.core.wmem_max=7500000
-
-WORKDIR /
-
-CMD python3 -m http.server --bind :: 80
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl iproute2 iperf3 python3 && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/ /usr/local/bin/
+COPY examples/compose/user.sh /opt/raido-lab/user.sh
+WORKDIR /srv
+RUN echo "Raido private test target" > index.html
+CMD ["python3", "-m", "http.server", "--bind", "::", "80"]

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -12,7 +13,6 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/fr13n8/raido/config"
-	"github.com/peterbourgon/unixtransport"
 )
 
 type ClientKey struct{}
@@ -22,16 +22,17 @@ type Client struct {
 }
 
 func NewClient(ctx context.Context, cfg *config.ServiceDialer) *Client {
-	roundTripper := &http.Transport{
-		ForceAttemptHTTP2: true,
-	}
-	split := strings.Split(cfg.ServiceAddress, "://")
-	serviceAddr := split[1]
-	if split[0] == "unix" {
-		unixtransport.Register(roundTripper)
-		serviceAddr = "http+" + cfg.ServiceAddress + ":"
-	}
+	network, address, _ := strings.Cut(cfg.ServiceAddress, "://")
+	return newClient(func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	})
+}
 
+func newClient(dial func(context.Context, string, string) (net.Conn, error)) *Client {
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	roundTripper := &http.Transport{Protocols: protocols, DialContext: dial}
+	serviceAddr := "http://localhost"
 	client := &http.Client{
 		Transport: roundTripper,
 		Timeout:   time.Second * 5,

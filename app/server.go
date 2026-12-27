@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
+	"time"
 
 	pb "github.com/fr13n8/raido/proto/service"
 	"github.com/fr13n8/raido/proto/service/serviceconnect"
@@ -20,27 +22,34 @@ import (
 	"github.com/fr13n8/raido/proxy/transport/tcp"
 	"github.com/fr13n8/raido/utils/certs"
 	"github.com/rs/zerolog/log"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
-	"golang.org/x/sync/errgroup"
 )
 
 var _ serviceconnect.RaidoServiceHandler = (*ServiceHandler)(nil)
 
 type ServiceHandler struct {
-	agentManager        *agent.Manager
-	proxyServerInstance *proxy.Server
-	ctx                 context.Context
-	proxyCancell        context.CancelFunc
+	agentManager *agent.Manager
+	proxyMu      sync.Mutex
+	proxyDone    chan struct{}
+	ctx          context.Context
+	proxyCancel  context.CancelFunc
 	serviceconnect.UnimplementedRaidoServiceHandler
 }
 
 func (s *ServiceHandler) ProxyStart(ctx context.Context, req *connect.Request[pb.ProxyStartRequest]) (*connect.Response[pb.ProxyStartResponse], error) {
 	log.Info().Any("req", req).Msg("ProxyStart()")
 
-	if s.proxyServerInstance != nil {
-		log.Info().Msg("proxy server instance already exists")
-		return nil, fmt.Errorf("proxy server already exists")
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
+	if err := s.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.proxyDone != nil {
+		select {
+		case <-s.proxyDone:
+		default:
+			log.Info().Msg("proxy server instance already exists")
+			return nil, fmt.Errorf("proxy server already exists")
+		}
 	}
 
 	proxyAddr := req.Msg.ProxyAddress
@@ -53,6 +62,7 @@ func (s *ServiceHandler) ProxyStart(ctx context.Context, req *connect.Request[pb
 		return nil, fmt.Errorf("failed to get tls config")
 	}
 	tc.NextProtos = []string{protocol.Name}
+	tc.VerifyConnection = protocol.VerifyVersion
 
 	var transportImpl transport.Transport
 	switch transportProtocol {
@@ -64,44 +74,51 @@ func (s *ServiceHandler) ProxyStart(ctx context.Context, req *connect.Request[pb
 		return nil, fmt.Errorf("unsupported transport protocol: %s", transportProtocol)
 	}
 
-	s.proxyServerInstance, err = proxy.NewServer(ctx, transportImpl, proxyAddr)
-	if err != nil {
-		log.Error().Err(err).Msg("failed to create proxy server")
-		return nil, fmt.Errorf("failed to create proxy server")
-	}
-
-	go func() {
-		ctx, cancel := context.WithCancel(s.ctx)
-		s.proxyCancell = cancel
-		if err := s.proxyServerInstance.Listen(ctx); err != nil {
-			log.Error().Err(err).Msg("Failed to listen proxy")
-		}
-	}()
-
 	certHash, err := cm.GetCertHash()
 	if err != nil {
-		log.Error().Err(err).Msg("failed to get cert hash")
-		return nil, fmt.Errorf("failed to get cert hash")
+		return nil, fmt.Errorf("get certificate hash: %w", err)
 	}
-
+	srv, err := proxy.NewServer(ctx, transportImpl, proxyAddr, s.agentManager)
+	if err != nil {
+		return nil, err
+	}
+	runCtx, cancel := context.WithCancel(s.ctx)
+	done := make(chan struct{})
+	s.proxyCancel = cancel
+	s.proxyDone = done
+	go func() {
+		defer close(done)
+		defer cancel()
+		if err := srv.Listen(runCtx); err != nil {
+			log.Error().Err(err).Msg("proxy stopped")
+		}
+	}()
 	return connect.NewResponse(&pb.ProxyStartResponse{
 		CertHash: certHash,
 	}), nil
 }
 
 func (s *ServiceHandler) ProxyStop(ctx context.Context, req *connect.Request[pb.Empty]) (*connect.Response[pb.Empty], error) {
-	log.Info().Any("req", req).Msg("ProxyStop()")
-
-	if s.proxyServerInstance == nil {
-		log.Info().Msg("proxy server instance is nil")
-		return connect.NewResponse(&pb.Empty{}), nil
+	if err := s.stopProxy(ctx); err != nil {
+		return nil, err
 	}
-
-	s.proxyCancell()
-
-	s.proxyServerInstance = nil
-
 	return connect.NewResponse(&pb.Empty{}), nil
+}
+
+func (s *ServiceHandler) stopProxy(ctx context.Context) error {
+	s.proxyMu.Lock()
+	defer s.proxyMu.Unlock()
+	if s.proxyDone != nil {
+		s.proxyCancel()
+		select {
+		case <-s.proxyDone:
+			s.proxyDone = nil
+			s.proxyCancel = nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 func (s *ServiceHandler) AgentList(ctx context.Context, req *connect.Request[pb.Empty]) (*connect.Response[pb.AgentListResponse], error) {
@@ -134,7 +151,7 @@ func (s *ServiceHandler) TunnelStart(ctx context.Context, req *connect.Request[p
 
 	if err := a.TunnelStart(s.ctx, req.Msg.Routes); err != nil {
 		log.Error().Err(err).Msgf("failed to start tunnel for \"%s\"", id)
-		return nil, fmt.Errorf("failed to start tunnel for \"%s\"", id)
+		return nil, fmt.Errorf("failed to start tunnel for %q: %w", id, err)
 	}
 
 	return connect.NewResponse(&pb.Empty{}), nil
@@ -172,7 +189,7 @@ func (s *ServiceHandler) TunnelAddRoute(ctx context.Context, req *connect.Reques
 
 	if err := a.TunnelAddRoutes(req.Msg.Routes...); err != nil {
 		log.Error().Err(err).Msgf("failed to add route to tunnel for \"%s\"", id)
-		return nil, fmt.Errorf("failed to add route to tunnel for \"%s\"", id)
+		return nil, fmt.Errorf("failed to add route to tunnel for %q: %w", id, err)
 	}
 
 	return connect.NewResponse(&pb.Empty{}), nil
@@ -238,8 +255,9 @@ func (s *ServiceHandler) TunnelResume(ctx context.Context, req *connect.Request[
 func (s *ServiceHandler) TunnelList(ctx context.Context, req *connect.Request[pb.Empty]) (*connect.Response[pb.TunnelListResponse], error) {
 	log.Info().Any("req", req).Msg("AgentTunnelList()")
 
-	tunnels := make([]*pb.Tunnel, 0, len(s.agentManager.GetAllAgents()))
-	for id, a := range s.agentManager.GetAllAgents() {
+	agents := s.agentManager.GetAllAgents()
+	tunnels := make([]*pb.Tunnel, 0, len(agents))
+	for id, a := range agents {
 		routes, err := a.TunnelActiveRoutes()
 		if err != nil {
 			log.Error().Err(err).Msgf("failed to get routes for \"%s\"", id)
@@ -279,50 +297,42 @@ func (s *ServiceHandler) AgentRemove(ctx context.Context, req *connect.Request[p
 
 type Server struct {
 	serverInstance *http.Server
+	handler        *ServiceHandler
 	ctx            context.Context
 }
 
 func NewServer(ctx context.Context, cfg *config.ServiceServer) *Server {
 	mux := http.NewServeMux()
-	mux.Handle(serviceconnect.NewRaidoServiceHandler(&ServiceHandler{
+	handler := &ServiceHandler{
 		agentManager: agent.NewAgentManager(),
 		ctx:          ctx,
-	}))
+	}
+	mux.Handle(serviceconnect.NewRaidoServiceHandler(handler))
 
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
 	srv := &http.Server{
-		Handler: h2c.NewHandler(mux, &http2.Server{}),
+		Protocols:         protocols,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       time.Minute,
+		Handler:           mux,
 	}
 
 	return &Server{
 		serverInstance: srv,
+		handler:        handler,
 		ctx:            ctx,
 	}
 }
 
 func (s *Server) Run(listener net.Listener) error {
-	g := &errgroup.Group{}
-
-	g.Go(func() error {
-		<-s.ctx.Done()
-		log.Info().Msg("shutting down service server")
-		return s.ShutDownGracefully()
-	})
-
-	g.Go(func() error {
-		if err := s.serverInstance.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("failed to start service server: %w", err)
-		}
-
-		return nil
-	})
-
-	return g.Wait()
-}
-
-func (s *Server) ShutDownGracefully() error {
-	if err := s.serverInstance.Close(); err != nil {
-		return fmt.Errorf("failed to close service server: %w", err)
+	stop := context.AfterFunc(s.ctx, func() { s.serverInstance.Close() })
+	defer stop()
+	err := s.serverInstance.Serve(listener)
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
 	}
-
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), config.ShutdownTimeout)
+	defer cancel()
+	return errors.Join(err, s.handler.stopProxy(ctx))
 }

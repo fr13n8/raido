@@ -1,140 +1,88 @@
 package relay
 
 import (
-	"encoding/hex"
+	"context"
 	"errors"
-	"fmt"
 	"io"
 	"sync"
 	"time"
-
-	"github.com/rs/zerolog/log"
 )
 
 type Stream interface {
-	Reader
-	WriterCloser
+	io.ReadWriteCloser
+	SetDeadline(time.Time) error
 }
 
-type Reader interface {
-	io.ReadCloser
+type TCPStream interface {
+	Stream
+	CloseWrite() error
 }
 
-type WriterCloser interface {
-	io.WriteCloser
+// Pipe propagates FIN independently. The caller owns both endpoints and
+// closes them when Pipe returns. Cancellation interrupts even a blocked write.
+func Pipe(ctx context.Context, a, b TCPStream) error {
+	return duplex(ctx, a, b, func() error { return copyTCP(a, b) }, func() error { return copyTCP(b, a) }, false)
 }
 
-func Pipe(tunnelConn, originConn io.ReadWriteCloser) error {
-	return PipeBidirectional(tunnelConn, originConn)
-}
-
-func PipeBidirectional(downstream, upstream Stream) error {
-	errChan := make(chan error, 2)
-	var wg sync.WaitGroup
-	wg.Add(2)
-
-	go func() {
-		defer wg.Done()
-		errChan <- unidirectionalStream(downstream, upstream, "downstream->upstream")
-	}()
-
-	go func() {
-		defer wg.Done()
-		errChan <- unidirectionalStream(upstream, downstream, "upstream->downstream")
-	}()
-
-	wg.Wait()
-
-	var errs []error
-	for range 2 {
-		if err := <-errChan; err != nil {
-			errs = append(errs, err)
-		}
-	}
-
-	if len(errs) > 0 {
-		return fmt.Errorf("errors during bidirectional copy: %v", errors.Join(errs...))
-	}
-
-	return nil
-}
-
-func unidirectionalStream(dst WriterCloser, src Reader, dir string) error {
-	defer func() {
-		if err := recover(); err != nil {
-			log.Error().Msgf("recovered from panic in %s stream: %v", dir, err)
-		}
-		dst.Close()
-	}()
-	written, err := copyData(dst, src, dir)
-	if err != nil && !IsOKNetworkError(err) {
-		log.Error().Msgf("error during %s copy: %v", dir, err)
+func copyTCP(dst, src TCPStream) error {
+	if _, err := Copy(dst, src); err != nil {
 		return err
 	}
-	log.Debug().Msgf("copied %d bytes in %s direction", written, dir)
-	return nil
+	return dst.CloseWrite()
 }
 
-const debugCopy = false
-
-func copyData(dst io.Writer, src io.Reader, dir string) (written int64, err error) {
-	if debugCopy {
-		copyBuffer := func(dst io.Writer, src io.Reader, dir string) (written int64, err error) {
-			buf := make([]byte, 32*1024)
-			for {
-				nr, er := src.Read(buf)
-				if nr > 0 {
-					fmt.Println(dir, time.Now().UnixNano(), "\n"+hex.Dump(buf[0:nr]))
-					nw, ew := dst.Write(buf[0:nr])
-					if nw < 0 || nr < nw {
-						nw = 0
-						if ew == nil {
-							ew = errors.New("invalid write")
-						}
-					}
-					written += int64(nw)
-					if ew != nil {
-						err = ew
-						break
-					}
-					if nr != nw {
-						err = io.ErrShortWrite
-						break
-					}
-				}
-				if er != nil {
-					if er != io.EOF {
-						err = er
-					}
-					break
-				}
-			}
-			return written, err
+func duplex(ctx context.Context, a, b Stream, forward, reverse func() error, stopOnEOF bool) error {
+	interrupt := func() {
+		now := time.Now()
+		a.SetDeadline(now)
+		b.SetDeadline(now)
+	}
+	stop := context.AfterFunc(ctx, interrupt)
+	defer stop()
+	done := make(chan error, 1)
+	run := func(copyData func() error) error {
+		err := copyData()
+		if err != nil || stopOnEOF {
+			interrupt()
 		}
-		return copyBuffer(dst, src, dir)
+		return err
 	}
-	return Copy(dst, src)
+	go func() { done <- run(forward) }()
+	err := run(reverse)
+	other := <-done
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return errors.Join(err, other)
 }
 
-const defaultBufferSize = 128 * 1024
+const bufferSize = 64 * 1024
 
-var bufferPool = sync.Pool{
-	New: func() any {
-		buf := make([]byte, defaultBufferSize)
-		return &buf
-	},
-}
+var buffers = sync.Pool{New: func() any { return new([bufferSize]byte) }}
 
-func Copy(dst io.Writer, src io.Reader) (written int64, err error) {
-	if wt, ok := src.(io.WriterTo); ok {
-		return wt.WriteTo(dst)
+// Copy uses a pooled buffer in both directions. TCPConn's WriterTo and
+// ReaderFrom fall back to a fresh buffer for non-file streams like QUIC.
+func Copy(dst io.Writer, src io.Reader) (int64, error) {
+	buf := buffers.Get().(*[bufferSize]byte)
+	defer buffers.Put(buf)
+	var written int64
+	for {
+		n, readErr := src.Read(buf[:])
+		if n > 0 {
+			m, err := dst.Write(buf[:n])
+			written += int64(m)
+			if err != nil {
+				return written, err
+			}
+			if n != m {
+				return written, io.ErrShortWrite
+			}
+		}
+		if readErr != nil {
+			if readErr == io.EOF {
+				readErr = nil
+			}
+			return written, readErr
+		}
 	}
-	if rf, ok := dst.(io.ReaderFrom); ok {
-		return rf.ReadFrom(src)
-	}
-
-	buffer := bufferPool.Get().(*[]byte)
-	defer bufferPool.Put(buffer)
-
-	return io.CopyBuffer(dst, src, *buffer)
 }

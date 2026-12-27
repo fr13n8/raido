@@ -18,37 +18,19 @@ import (
 
 type Option func(*stack.Stack) error
 
-func icmpHandler(conn transport.StreamConn) Option {
+func icmpHandler(ctx context.Context, conn transport.StreamConn) Option {
 	return func(s *stack.Stack) error {
-		return handler.NewICMPHandler(s, conn).Start(context.TODO())
+		return handler.NewICMPHandler(s, conn).Start(ctx)
 	}
 }
 
-func tcpSackEnabledOption(v bool) Option {
+// Standard MTUs benefit from fewer ACKs. On jumbo links a delayed ACK can
+// stall a one-way transfer for 40 ms while waiting for a remote response.
+func tcpAcknowledgments(mtu uint32) Option {
 	return func(s *stack.Stack) error {
-		sackEnabledOpt := tcpip.TCPSACKEnabled(v)
-		if tcpipErr := s.SetTransportProtocolOption(tcp.ProtocolNumber, &sackEnabledOpt); tcpipErr != nil {
-			return fmt.Errorf("could not enable TCP SACK: %w", errors.New(tcpipErr.String()))
-		}
-		return nil
-	}
-}
-
-func tcpRecovery(v tcpip.TCPRecovery) Option {
-	return func(s *stack.Stack) error {
-		rackEnabledOpt := v
-		if tcpipErr := s.SetTransportProtocolOption(tcp.ProtocolNumber, &rackEnabledOpt); tcpipErr != nil {
-			return fmt.Errorf("could not enable TCP RACK: %w", errors.New(tcpipErr.String()))
-		}
-		return nil
-	}
-}
-
-func tcpUseSynCookies(v bool) Option {
-	return func(s *stack.Stack) error {
-		synCookies := tcpip.TCPAlwaysUseSynCookies(v)
-		if tcpipErr := s.SetTransportProtocolOption(tcp.ProtocolNumber, &synCookies); tcpipErr != nil {
-			return fmt.Errorf("could not disable TCP SYN COOKIES: %w", errors.New(tcpipErr.String()))
+		delayed := tcpip.TCPDelayedACKEnabled(mtu <= 1500)
+		if err := s.SetTransportProtocolOption(tcp.ProtocolNumber, &delayed); err != nil {
+			return fmt.Errorf("configure delayed TCP acknowledgments: %s", err)
 		}
 		return nil
 	}
@@ -57,44 +39,20 @@ func tcpUseSynCookies(v bool) Option {
 func tcpHandler(ctx context.Context, conn transport.StreamConn) Option {
 	return func(s *stack.Stack) error {
 		// Set the TCP forwarder with a larger backlog size to handle more concurrent connections.
+		h := handler.NewTCPHandler(conn)
 		tcpForwarder := tcp.NewForwarder(s, 0, 1024, func(fr *tcp.ForwarderRequest) {
-			go handler.NewTCPHandler(conn).HandleRequest(ctx, fr)
+			h.HandleRequest(ctx, fr)
 		})
 		s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
 		return nil
 	}
 }
 
-func tcpBufferSizeAutoTune(v bool) Option {
-	return func(s *stack.Stack) error {
-		opt := tcpip.TCPModerateReceiveBufferOption(v)
-		if tcpipErr := s.SetTransportProtocolOption(tcp.ProtocolNumber, &opt); tcpipErr != nil {
-			return fmt.Errorf("could not enable receive buffer auto-tunning: %w", errors.New(tcpipErr.String()))
-		}
-		return nil
-	}
-}
-
-func tcpSendReceiveBufSize(size int) Option {
-	return func(s *stack.Stack) error {
-		rOpt := tcpip.TCPReceiveBufferSizeRangeOption{Min: 1, Default: size, Max: size}
-		if tcpipErr := s.SetTransportProtocolOption(tcp.ProtocolNumber, &rOpt); tcpipErr != nil {
-			return fmt.Errorf("could not set TCP receive buffer size: %w", errors.New(tcpipErr.String()))
-		}
-
-		sOpt := tcpip.TCPSendBufferSizeRangeOption{Min: 1, Default: size, Max: size}
-		if tcpipErr := s.SetTransportProtocolOption(tcp.ProtocolNumber, &sOpt); tcpipErr != nil {
-			return fmt.Errorf("could not set TCP send buffer size: %w", errors.New(tcpipErr.String()))
-		}
-
-		return nil
-	}
-}
-
 func udpHandler(ctx context.Context, conn transport.StreamConn) Option {
 	return func(s *stack.Stack) error {
+		h := handler.NewUDPHandler(conn)
 		udpForwarder := udp.NewForwarder(s, func(fr *udp.ForwarderRequest) bool {
-			go handler.NewUDPHandler(conn).HandleRequest(ctx, fr)
+			h.HandleRequest(ctx, fr)
 			return true
 		})
 		s.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
@@ -132,15 +90,10 @@ func routeTableOption(NICID tcpip.NICID) Option {
 	}
 }
 
-// Generate unique NIC(Network Interface Controller) id and create.
-func createNicOption(ctx context.Context, NICID tcpip.NICID, device stack.LinkEndpoint) Option {
+func createNicOption(nicID tcpip.NICID, device stack.LinkEndpoint) Option {
 	return func(s *stack.Stack) error {
-		if tcperr := s.CreateNICWithOptions(NICID, device, stack.NICOptions{
-			// TODO
-			// Disabled: false,
-			// Context: ctx,
-		}); tcperr != nil {
-			return fmt.Errorf("create NIC error: %w", errors.New(tcperr.String()))
+		if err := s.CreateNIC(nicID, device); err != nil {
+			return fmt.Errorf("create NIC: %s", err)
 		}
 		return nil
 	}

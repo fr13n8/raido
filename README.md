@@ -5,12 +5,12 @@
 </div>
 
 <h3 align="center">
-  Raido is a "VPN-like" reverse proxy with traffic tunneling via QUIC for accessing private networks.
+  Raido is a reverse proxy for accessing private networks over QUIC or TCP.
 </h3>
 
 <p align="center">
   <a href="https://fr13n8.github.io/blog/"><img src="https://img.shields.io/badge/made%20by-fr13n8-blue.svg" /></a>
-  <img src="https://img.shields.io/badge/go%20version-%3E=1.23-61CFDD.svg" />
+  <img src="https://img.shields.io/badge/go%20version-%3E=1.27.5-61CFDD.svg" />
   <img src="https://goreportcard.com/badge/github.com/fr13n8/raido" />
 </p>
 
@@ -18,119 +18,109 @@
   <img width="100%" src="./doc/diagram.svg" />
 </div>
 
-In this diagram, the client side starts the service and the Raido proxy server on its side. Then the Agent is started on the server side to connect to our proxy server via the QUIC protocol. The client can then open a tunnel between the server, interact with local resources (access to local ports is provided by reserved addresses 240.0.0.0/4 that are generated for each tunnel when it is opened) and IP addresses of the same network where the server itself is located as if they were in the same network. Also, the Raido proxy server supports multi-connections and manual management of available addresses.
-
----
-
-> [!WARNING]
-> **The functionality was tested only on Linux machines.**\
-> **The program may work unstable because there are no tests.**
+Run the Raido service and proxy on your Linux machine. The agent connects to the proxy from the remote host. Once you start a tunnel, your applications can reach the networks you select and services on the agent’s localhost.
 
 ## Features
 
-- Application
-  - No Wireguard, SOCKS, Proxychains
-  - Userspace network stack with gVisor
-  - Traffic tunneling over QUIC
-  - Easy to use
-  - Possible to run in daemon mode
-  - Automatic management of **TUN** interfaces
-  - Self-signed certificates
-  - Pause and resume tunnels
-  - Loopback routing using network range (240.0.0.0/4)
-- Network
-  - TCP
-  - UDP
-  - IPv4
-  - IPv6
+- TCP and UDP traffic over IPv4 and IPv6
+- QUIC by default, with TLS over TCP as an alternative
+- Automatic TUN interface management
+- Multiple agents, custom routes, and tunnel pause and resume
+- Self-signed certificates with fingerprint verification
 
 ## Requirements
 
-### Agent side
+- **Proxy** — Linux with access to `/dev/net/tun` and network administration privileges.
+- **Agent** — Network access to the proxy on UDP port `8787` by default. For TCP, use `--proxy-protocol tcp` on the proxy and `-tp tcp` on the agent.
 
-Bidirectional UDP access to proxy on one port.
-
-### Proxy side
-
-Privileged access to create and configure the **TUN** interface.
+> [!WARNING]
+> Anyone who can reach the proxy can register an agent by default. Restrict access to trusted hosts. To require a shared secret, set `RAIDO_AGENT_TOKEN_FILE` for both the service and the agent. Each file must be readable only by its owner and contain the same token generated with `openssl rand -hex 32`.
 
 ## Quick Start
 
-### Start the raido service
+### Start the Raido service
 
-```bash
-proxy ❯❯ raido --help      # help options
-proxy ❯❯ raido service run # for foreground mode
+On the proxy host, run the service in the foreground.
+
+```sh
+sudo raido service run
 ```
 
-<img width="800" alt="Example of pressing the arrow keys to navigate text" src="./doc/run.gif">
+<img width="800" alt="Running the Raido service in the foreground" src="./doc/run.gif">
 
-Or you can install raido as daemon and start it.
+Alternatively, install and start it as a system service.
 
-```bash
-proxy ❯❯ raido service --help  # servie help options
-proxy ❯❯ raido service install # install raido.service
-proxy ❯❯ raido service start   # start raido in daemon mode
-proxy ❯❯ raido service status  # check raido.service status
+```sh
+sudo raido service install
+sudo raido service start
+sudo raido service status
 ```
 
-<img width="800" alt="Example of pressing the arrow keys to navigate text" src="./doc/service.gif">
+<img width="800" alt="Installing and starting the Raido service" src="./doc/service.gif">
 
-### Start the raido proxy server
+### Start the proxy
 
-```bash
-proxy ❯❯ raido proxy start # start proxy server by default on address 0.0.0.0:8787
+In another terminal on the proxy host, run the following command.
+
+```sh
+sudo raido proxy start
 ```
 
-<img width="800" alt="Example of pressing the arrow keys to navigate text" src="./doc/proxy.gif">
+<img width="800" alt="Starting the proxy and displaying its certificate fingerprint" src="./doc/proxy.gif">
 
-### Start agent on remote server
+### Connect the agent
 
-```bash
-agent ❯❯ agent -pa 10.1.0.2:8787 -ch $(CERT_HASH)
+On the remote host, replace `10.1.0.2` with the proxy’s address and `CERT_HASH` with the certificate fingerprint printed by the proxy. Share the fingerprint over a trusted channel.
+
+```sh
+agent -pa 10.1.0.2:8787 -ch CERT_HASH
 ```
 
-<img width="800" alt="Example of pressing the arrow keys to navigate text" src="./doc/agent.gif">
+<img width="800" alt="Connecting the agent to the proxy" src="./doc/agent.gif">
 
-### Check all connected agents
+### Start a tunnel
 
-```bash
-proxy ❯❯ raido agent list # print all agents and their available routes in a table
+On the proxy host, list connected agents and review their advertised routes.
+
+```sh
+sudo raido agent list
 ```
 
-<img width="800" alt="Example of pressing the arrow keys to navigate text" src="./doc/agent_list.gif">
+<img width="800" alt="Connected agents and their routes" src="./doc/agent_list.gif">
 
-### Start tunneling to agent
+Replace `AGENT_ID` with the ID from the list. To select specific destinations, add `--routes 10.2.0.4/32` to the start command.
 
-```bash
-proxy ❯❯ raido tunnel start --agent-id R6QXeSMXTL2attGG8YEsr6 # the command creates the tun interface and adds all routes
-proxy ❯❯ raido tunnel list
+```sh
+sudo raido tunnel start --agent-id AGENT_ID
+sudo raido tunnel list
 ```
 
-<img width="800" alt="Example of pressing the arrow keys to navigate text" src="./doc/tunnel.gif">
+<img width="800" alt="Starting a tunnel and listing its routes" src="./doc/tunnel.gif">
 
-That's it, now you can send requests directly to these addresses.
+By default, Raido uses the advertised routes except those that include the agent’s connection address. You can now access the listed destinations from the proxy host.
 
-<img width="800" alt="Example of pressing the arrow keys to navigate text" src="./doc/result.gif">
+<img width="800" alt="Accessing a remote destination through the tunnel" src="./doc/result.gif">
 
-## Loopback routing: Access the local services of the remote host
+## Loopback routing
 
-> [!NOTE]
-> **Each time a new tunnel is started, raido obtains an available IP address in the `240.0.0.0/4` range and adds it to the device's routes to forward requests for that address to the localhost services on the remote host.**\
-> **If necessary, you can remove and manually add an address from the `240.0.0.0/4` range**
+Each tunnel has a loopback address in `240.0.0.0/4`. Use the address shown by `sudo raido tunnel list` to reach services listening on the agent’s `127.0.0.1`.
 
-Lets run simple http server with python cli on server host on port `8080`.
+For example, start an HTTP server on the agent.
 
-<img width="800" alt="Example of pressing the arrow keys to navigate text" src="./doc/loopback_remote.gif">
+```sh
+python3 -m http.server 8080 --bind 127.0.0.1
+```
 
-And then from user host we can access this servere via loopback route.
+<img width="800" alt="Starting a local HTTP server on the agent" src="./doc/loopback_remote.gif">
 
-<img width="800" alt="Example of pressing the arrow keys to navigate text" src="./doc/loopback_user.gif">
+If the tunnel’s loopback address is `240.1.0.0`, run this on the proxy host.
 
-## TODO
+```sh
+curl http://240.1.0.0:8080/
+```
 
-- Think about a way to transmit ICMP packets without changing the gVisor code. (Maybe use agent to detect hosts using icmp-echo requests) ¯\\_(ツ)_/¯
-- Add new transport protocols for traffic tunneling
-- Add the ability to build chains of agents
-- Add multiplatform support
-- FIX BUGS!
+<img width="800" alt="Accessing the agent’s HTTP server from the proxy host" src="./doc/loopback_user.gif">
+
+## Try Raido with Docker Compose
+
+On a Linux host with Docker Compose and `/dev/net/tun`, run `make compose-test` from the repository root to start a local tunnel and test it with HTTP and iperf3. Run `docker compose down` when finished.

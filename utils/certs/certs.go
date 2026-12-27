@@ -16,10 +16,6 @@ import (
 	"time"
 )
 
-var (
-	certFilePermMode = os.FileMode(0755)
-)
-
 // CertManager defines the interface for managing TLS configuration
 type CertManager interface {
 	GetTLSConfig() (*tls.Config, error)
@@ -48,27 +44,11 @@ func NewSelfSignedCertManager(host, certDir string) *SelfSignedCertManager {
 }
 
 func (cm *SelfSignedCertManager) GetCertHash() ([]byte, error) {
-	// Check if cert exists in DER format; if not, generate the cert
 	if cm.certDER == nil {
-		if !certExists(cm.CertPath, cm.KeyPath) {
-			_, err := cm.generateSelfSignedCert()
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			// If cert exists, read the cert file and extract its fingerprint
-			certPEM, err := os.ReadFile(cm.CertPath)
-			if err != nil {
-				return nil, err
-			}
-			block, _ := pem.Decode(certPEM)
-			if block == nil {
-				return nil, fmt.Errorf("failed to decode PEM block containing certificate")
-			}
-			cm.certDER = block.Bytes
+		if _, err := cm.GetCertificate(); err != nil {
+			return nil, err
 		}
 	}
-
 	// Compute and return the SHA-256 hash of the certificate
 	fingerprint := sha256.Sum256(cm.certDER)
 	return fingerprint[:], nil
@@ -83,16 +63,36 @@ func (cm *SelfSignedCertManager) GetTLSConfig() (*tls.Config, error) {
 
 	return &tls.Config{
 		Certificates: []tls.Certificate{*cert},
-		MinVersion:   tls.VersionTLS12,
+		MinVersion:   tls.VersionTLS13,
 	}, nil
 }
 
 // GetCertificate loads or generates a self-signed certificate
 func (cm *SelfSignedCertManager) GetCertificate() (*tls.Certificate, error) {
-	if certExists(cm.CertPath, cm.KeyPath) {
-		return loadCertificate(cm.CertPath, cm.KeyPath)
+	key, keyErr := os.Lstat(cm.KeyPath)
+	cert, certErr := os.Lstat(cm.CertPath)
+	if os.IsNotExist(keyErr) && os.IsNotExist(certErr) {
+		return cm.generateSelfSignedCert()
 	}
-	return cm.generateSelfSignedCert()
+	if keyErr != nil {
+		return nil, keyErr
+	}
+	if certErr != nil {
+		return nil, certErr
+	}
+	if !key.Mode().IsRegular() || !cert.Mode().IsRegular() {
+		return nil, fmt.Errorf("expected regular certificate and key files")
+	}
+	// Repair keys written by older versions, which inherited the process umask.
+	if err := os.Chmod(cm.KeyPath, 0600); err != nil {
+		return nil, err
+	}
+	pair, err := tls.LoadX509KeyPair(cm.CertPath, cm.KeyPath)
+	if err != nil {
+		return nil, err
+	}
+	cm.certDER = pair.Certificate[0]
+	return &pair, nil
 }
 
 // generateSelfSignedCert generates and saves a self-signed certificate
@@ -135,46 +135,36 @@ func (cm *SelfSignedCertManager) generateSelfSignedCert() (*tls.Certificate, err
 		BasicConstraintsValid: true,
 	}
 
-	cm.certDER, err = x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
 	if err != nil {
 		return nil, err
 	}
 
-	// Ensure the certificate directory exists
-	os.MkdirAll(cm.CertDir, certFilePermMode)
-
-	certOut, err := os.Create(cm.CertPath)
-	if err != nil {
+	if err := os.MkdirAll(cm.CertDir, 0700); err != nil {
 		return nil, err
 	}
-	defer certOut.Close()
-	pem.Encode(certOut, &pem.Block{Type: "CERTIFICATE", Bytes: cm.certDER})
-
-	keyOut, err := os.Create(cm.KeyPath)
-	if err != nil {
+	if err := writePEM(cm.KeyPath, "RSA PRIVATE KEY", x509.MarshalPKCS1PrivateKey(priv)); err != nil {
 		return nil, err
 	}
-	defer keyOut.Close()
-	pem.Encode(keyOut, &pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(priv)})
-
-	return loadCertificate(cm.CertPath, cm.KeyPath)
+	if err := writePEM(cm.CertPath, "CERTIFICATE", der); err != nil {
+		_ = os.Remove(cm.KeyPath)
+		return nil, err
+	}
+	cm.certDER = der
+	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}, nil
 }
 
-// Helper functions
-func certExists(certPath, keyPath string) bool {
-	if _, err := os.Stat(certPath); os.IsNotExist(err) {
-		return false
-	}
-	if _, err := os.Stat(keyPath); os.IsNotExist(err) {
-		return false
-	}
-	return true
-}
-
-func loadCertificate(certPath, keyPath string) (*tls.Certificate, error) {
-	cert, err := tls.LoadX509KeyPair(certPath, keyPath)
+func writePEM(path, kind string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &cert, nil
+	err = pem.Encode(f, &pem.Block{Type: kind, Bytes: data})
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
 }

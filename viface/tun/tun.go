@@ -6,6 +6,7 @@ import (
 
 // TUNDevice abstracts a virtual network TUN device.
 type TUNDevice interface {
+	Close() error
 	Name() string
 	Device() stack.LinkEndpoint
 }

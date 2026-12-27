@@ -15,7 +15,6 @@ import (
 
 type NetStack struct {
 	Stack *stack.Stack
-	// device stack.LinkEndpoint
 }
 
 // NewNetStack creates and configures a new network stack.
@@ -37,27 +36,25 @@ func NewNetStack(ctx context.Context, device stack.LinkEndpoint, conn transport.
 	// Get the next NIC ID from the stack.
 	nicID := s.NextNICID()
 
-	// Define the configuration options.
+	// gVisor enables SACK, RACK and receive autotuning by default. Keep
+	// the initial TCP buffers below their maximum so busy flows can grow.
 	options := []Option{
-		tcpSackEnabledOption(true), // Enable TCP SACK.
-		// tcpRecovery(tcpip.TCPRACKLossDetection), // Use RACK loss detection.
-		tcpUseSynCookies(false),                // Enable SYN cookies.
-		routeTableOption(nicID),                // Configure routing.
-		forwardingOption(true),                 // Enable packet forwarding.
-		ttlOption(64),                          // Set default TTL to 64.
-		tcpSendReceiveBufSize(4 * 1024 * 1024), // Set TCP buffer size.
-		tcpBufferSizeAutoTune(true),            // Enable auto-tuning for buffer size.
-		icmpHandler(conn),                      // Set up ICMP handler.
-		tcpHandler(ctx, conn),                  // Set up TCP handler.
-		udpHandler(ctx, conn),                  // Set up UDP handler.
-		createNicOption(ctx, nicID, device),    // Create NIC with the specified ID.
-		promiscuousModeOption(nicID, true),     // Enable promiscuous mode.
-		spoofingOption(nicID, true),            // Enable spoofing.
+		tcpAcknowledgments(device.MTU()),
+		routeTableOption(nicID),
+		forwardingOption(true),
+		ttlOption(64),
+		icmpHandler(ctx, conn),
+		tcpHandler(ctx, conn),
+		udpHandler(ctx, conn),
+		createNicOption(nicID, device),
+		promiscuousModeOption(nicID, true),
+		spoofingOption(nicID, true),
 	}
 
 	// Apply the options and return any errors encountered.
 	for _, opt := range options {
 		if err := opt(s); err != nil {
+			s.Destroy()
 			return nil, fmt.Errorf("failed to apply option: %w", err) // Return error instead of logging fatally.
 		}
 	}
@@ -68,5 +65,5 @@ func NewNetStack(ctx context.Context, device stack.LinkEndpoint, conn transport.
 }
 
 func (ns *NetStack) Close() {
-	ns.Stack.Close()
+	ns.Stack.Destroy()
 }

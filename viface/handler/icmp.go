@@ -35,6 +35,7 @@ func (h *ICMPHandler) Start(ctx context.Context) error {
 		return errors.New(err.String())
 	}
 	if err := ep.Bind(tcpip.FullAddress{}); err != nil {
+		ep.Close()
 		log.Error().Msgf("Could not bind raw endpoint: %s", err.String())
 		return errors.New(err.String())
 	}
@@ -48,7 +49,11 @@ func (h *ICMPHandler) Start(ctx context.Context) error {
 	waitEntry, ch := waiter.NewChannelEntry(waiter.ReadableEvents)
 	wq.EventRegister(&waitEntry)
 
-	go h.processICMPPackets(ctx, ep, ch)
+	go func() {
+		defer ep.Close()
+		defer wq.EventUnregister(&waitEntry)
+		h.processICMPPackets(ctx, ep, ch)
+	}()
 
 	return nil
 }
@@ -69,7 +74,9 @@ func (h *ICMPHandler) processICMPPackets(ctx context.Context, ep tcpip.Endpoint,
 			}
 
 			neth := header.IPv4(buf.Bytes())
-			h.handleICMPPacket(neth, buf)
+			if neth.IsValid(buf.Len()) {
+				h.handleICMPPacket(neth, buf)
+			}
 		}
 	}
 }
@@ -82,6 +89,7 @@ func (h *ICMPHandler) handleICMPPacket(neth header.IPv4, buf bytes.Buffer) {
 		IsForwardedPacket:  true,
 	})
 
+	defer packetbuff.DecRef()
 	packetbuff.NetworkProtocolNumber = ipv4.ProtocolNumber
 	packetbuff.TransportProtocolNumber = icmp.ProtocolNumber4
 	packetbuff.NetworkHeader().Consume(int(neth.HeaderLength()))

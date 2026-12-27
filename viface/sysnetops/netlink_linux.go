@@ -3,10 +3,11 @@ package sysnetops
 import (
 	"errors"
 	"fmt"
-	"os"
-	"syscall"
-
 	"net"
+	"os"
+	"strconv"
+	"sync"
+	"syscall"
 
 	"github.com/fr13n8/raido/utils/ip"
 	"github.com/rs/zerolog/log"
@@ -25,11 +26,30 @@ const (
 )
 
 type LinkTun struct {
-	link netlink.Link
-	name string
+	link     netlink.Link
+	name     string
+	loopback net.IP
+}
+
+// TCP terminates locally in gVisor. A larger local MTU reduces per-packet
+// work without changing the path MTU of either external connection.
+func tunMTU(raw string) (int, error) {
+	if raw == "" {
+		return 9000, nil
+	}
+	mtu, err := strconv.Atoi(raw)
+	if err != nil || mtu < 1280 || mtu > 65535 {
+		return 0, fmt.Errorf("RAIDO_TUN_MTU must be between 1280 and 65535")
+	}
+	return mtu, nil
 }
 
 func NewLinkTun() (*LinkTun, error) {
+	mtu, err := tunMTU(os.Getenv("RAIDO_TUN_MTU"))
+	if err != nil {
+		return nil, err
+	}
+
 	if err := ensureTunDevice(); err != nil {
 		return nil, fmt.Errorf("tun device setup failed: %w", err)
 	}
@@ -43,21 +63,13 @@ func NewLinkTun() (*LinkTun, error) {
 		Mode:      defaultTunMode,
 	}
 
-	err := netlink.LinkAdd(link)
-	switch {
-	case err == nil:
-		log.Debug().Str("interface", link.Attrs().Name).Msg("Created new TUN interface")
-	case os.IsExist(err):
-		existing, err := netlink.LinkByName(link.Attrs().Name)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get existing TUN interface: %w", err)
-		}
-		link = existing.(*netlink.Tuntap)
-		log.Debug().Str("interface", link.Attrs().Name).Msg("Using existing TUN interface")
-	default:
+	if err := netlink.LinkAdd(link); err != nil {
 		return nil, fmt.Errorf("failed to create TUN interface: %w", err)
 	}
 
+	if err := netlink.LinkSetMTU(link, mtu); err != nil {
+		return nil, errors.Join(fmt.Errorf("set TUN MTU: %w", err), netlink.LinkDel(link))
+	}
 	if err := netlink.LinkSetUp(link); err != nil {
 		_ = netlink.LinkDel(link)
 		return nil, fmt.Errorf("failed to bring up interface \"%s\": %w", link.Attrs().Name, err)
@@ -69,39 +81,39 @@ func NewLinkTun() (*LinkTun, error) {
 	}, nil
 }
 
-// add the next available network address to the interface routes from the range 240.0.0.0/4
-// and each time a new interface is created the address is increased by 1 (for example, 240.1.0.0/32)
+var loopbackMu sync.Mutex
+
+// Prefer the previous address on resume. Claim the first free /32 by
+// attempting the add, so concurrent interfaces cannot claim the same route.
 func (l *LinkTun) AddLoopbackRoute() error {
-	routes, err := netlink.RouteList(nil, netlink.FAMILY_ALL)
-	if err != nil {
-		return fmt.Errorf("failed to get route list: %w", err)
+	loopbackMu.Lock()
+	defer loopbackMu.Unlock()
+	existing, err := l.GetLoopbackRoute()
+	if err != nil || existing != "" {
+		return err
 	}
-
-	var nextAddr byte
-	for _, route := range routes {
-		if route.Dst.IP[0] == 240 {
-			if route.Dst.IP[1] > nextAddr {
-				nextAddr = route.Dst.IP[1]
-			}
+	for i := 0; i <= 255; i++ {
+		addr := l.loopback
+		if i == 0 && addr == nil {
+			continue
 		}
+		if i != 0 {
+			addr = net.IPv4(240, byte(i), 0, 0)
+		}
+		err := netlink.RouteAdd(&netlink.Route{
+			LinkIndex: l.link.Attrs().Index,
+			Dst:       &net.IPNet{IP: addr, Mask: net.CIDRMask(32, 32)},
+		})
+		if errors.Is(err, syscall.EEXIST) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("add loopback route: %w", err)
+		}
+		l.loopback = addr
+		return nil
 	}
-
-	nextAddr++
-	if nextAddr == 0 {
-		nextAddr++
-	}
-
-	if err := netlink.RouteAdd(&netlink.Route{
-		LinkIndex: l.link.Attrs().Index,
-		Dst: &net.IPNet{
-			IP:   net.IPv4(240, nextAddr, 0, 0),
-			Mask: net.CIDRMask(32, 32),
-		},
-	}); err != nil {
-		return fmt.Errorf("failed to add route to interface: %w", err)
-	}
-
-	return nil
+	return fmt.Errorf("no available loopback route")
 }
 
 func GetLinkTunByName(name string) (*LinkTun, error) {
@@ -228,6 +240,9 @@ func (l *LinkTun) Routes() ([]string, error) {
 
 	destinationRoutes := make([]string, 0, len(routes))
 	for _, route := range routes {
+		if route.Dst == nil {
+			continue
+		}
 		localAddress, err := ip.ParseNetAddress(route.Dst.String())
 		if err != nil {
 			log.Error().Err(err).Msg("could not parse local address")
@@ -247,6 +262,9 @@ func (l *LinkTun) GetLoopbackRoute() (string, error) {
 	}
 
 	for _, route := range routes {
+		if route.Dst == nil {
+			continue
+		}
 		localAddress, err := ip.ParseNetAddress(route.Dst.String())
 		if err != nil {
 			log.Error().Err(err).Msg("could not parse local address")
@@ -277,11 +295,6 @@ func ensureTunDevice() error {
 		}
 	}
 
-	// Change permissions of /dev/net/tun to 600
-	err := os.Chmod(tunDevicePath, 0600)
-	if err != nil {
-		return fmt.Errorf("failed to change permissions of tun device: %w", err)
-	}
-
+	// Leave permissions of existing system devices unchanged.
 	return nil
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/fr13n8/raido/app"
 	"github.com/fr13n8/raido/config"
@@ -28,32 +29,32 @@ var (
 	proxyStartCmd = &cobra.Command{
 		Use:   "start",
 		Short: "Start proxy",
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
 
 			certHash, err := c.ProxyStart(cmd.Context(), proxyAddr, proxyProtocol)
 			if err != nil {
-				log.Error().Err(err).Msg("failed to start proxy")
-				return
+				return fmt.Errorf("failed to start proxy: %w", err)
 			}
 
 			log.Info().Msgf("proxy started with cert hash: %X", certHash)
+			return nil
 		},
 	}
 
 	proxyStopCmd = &cobra.Command{
 		Use:   "stop",
 		Short: "Stop proxy",
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
 
 			err := c.ProxyStop(cmd.Context())
 			if err != nil {
-				log.Error().Err(err).Msg("failed to stop proxy")
-				return
+				return fmt.Errorf("failed to stop proxy: %w", err)
 			}
 
 			log.Info().Msg("proxy stopped")
+			return nil
 		},
 	}
 )
