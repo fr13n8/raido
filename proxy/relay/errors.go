@@ -5,7 +5,6 @@ import (
 	"io"
 	"net"
 	"strings"
-	"syscall"
 )
 
 var (
@@ -56,12 +55,4 @@ func IsOKNetworkError(err error) bool {
 
 	// Check for specific "OK" network errors.
 	return errors.Is(err, io.EOF) || IsUseOfClosedNetworkError(err) || IsFailedToSendCloseNotifyError(err)
-}
-
-func IsHostResponded(err error) bool {
-	var errno syscall.Errno
-	if errors.As(err, &errno) {
-		return errors.Is(errno, syscall.ECONNREFUSED) || errors.Is(errno, syscall.ECONNRESET) || errors.Is(errno, syscall.ECONNABORTED)
-	}
-	return false
 }

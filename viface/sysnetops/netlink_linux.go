@@ -16,13 +16,11 @@ import (
 )
 
 const (
-	defaultTunName   = "raido%d"
-	defaultTunMode   = netlink.TUNTAP_MODE_TUN
-	netDeviceDir     = "/dev/net/"
-	tunDevicePath    = "/dev/net/tun"
-	loopbackNetwork  = "240.0.0.0/4"
-	loopbackMaskSize = 32
-	netFilePermMode  = os.FileMode(0755)
+	defaultTunName  = "raido%d"
+	defaultTunMode  = netlink.TUNTAP_MODE_TUN
+	netDeviceDir    = "/dev/net/"
+	tunDevicePath   = "/dev/net/tun"
+	netFilePermMode = os.FileMode(0755)
 )
 
 type LinkTun struct {
@@ -116,22 +114,6 @@ func (l *LinkTun) AddLoopbackRoute() error {
 	return fmt.Errorf("no available loopback route")
 }
 
-func GetLinkTunByName(name string) (*LinkTun, error) {
-	link, err := netlink.LinkByName(name)
-	if err != nil {
-		if errors.As(err, &netlink.LinkNotFoundError{}) {
-			return nil, fmt.Errorf("interface \"%s\" does not exist", name)
-		}
-
-		return nil, fmt.Errorf("failed to get interface by name: %w", err)
-	}
-
-	return &LinkTun{
-		link: link,
-		name: name,
-	}, nil
-}
-
 func (l *LinkTun) RemoveRoutes(routes ...string) error {
 	var errs []error
 	for _, route := range routes {
@@ -210,22 +192,6 @@ func (l *LinkTun) removeRoute(address ip.NetAddress) error {
 	}
 
 	return nil
-}
-
-func GetTunTaps() ([]LinkTun, error) {
-	tuns, err := netlink.LinkList()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get link list: %w", err)
-	}
-	var tuntaps []LinkTun
-	for _, link := range tuns {
-		if link.Type() == "tuntap" {
-			tuntaps = append(tuntaps, LinkTun{
-				link: link,
-			})
-		}
-	}
-	return tuntaps, nil
 }
 
 func (l *LinkTun) Name() string {
