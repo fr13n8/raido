@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/fr13n8/raido/proxy/transport"
+	"github.com/fr13n8/raido/proxy/tunnel"
 )
 
 type testConn struct {
@@ -24,11 +25,16 @@ func TestManagerSnapshot(t *testing.T) {
 	if a.Routes()[0] == "changed" {
 		t.Fatal("route alias")
 	}
+	var removals atomic.Int32
 	var wg sync.WaitGroup
 	for range 32 {
 		wg.Go(func() {
-			if err := m.RemoveAgent(a.ID); err != nil {
+			removed, err := m.RemoveAgentIfPresent(a.ID)
+			if err != nil {
 				t.Error(err)
+			}
+			if removed {
+				removals.Add(1)
 			}
 			for _, item := range snapshot {
 				if item != a {
@@ -38,10 +44,27 @@ func TestManagerSnapshot(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if snapshot[a.ID] != a || m.GetAgent(a.ID) != nil || conn.closes.Load() != 1 {
+	if removals.Load() != 1 || snapshot[a.ID] != a || m.GetAgent(a.ID) != nil || conn.closes.Load() != 1 {
 		t.Fatal("inconsistent agent removal")
 	}
 	if err := a.TunnelStart(t.Context(), nil); err == nil {
 		t.Fatal("removed agent started tunnel")
+	}
+}
+
+func TestTunnelCommandState(t *testing.T) {
+	a := New("host", new(testConn), nil)
+	if info, err := a.TunnelInfo(); info != nil || err != nil {
+		t.Fatal(info, err)
+	}
+	if err := a.TunnelClose(); err == nil {
+		t.Fatal("stopped a nonexistent tunnel")
+	}
+	a.tunnel = new(tunnel.Tunnel)
+	if err := a.TunnelStart(t.Context(), []string{"10.1.0.1/32"}); err == nil {
+		t.Fatal("ignored routes on duplicate start")
+	}
+	if a.TunnelAddRoutes() == nil || a.TunnelRemoveRoutes() == nil {
+		t.Fatal("empty route edits succeeded")
 	}
 }

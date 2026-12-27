@@ -140,11 +140,19 @@ func (l *LinkTun) AddRoutes(routes ...string) error {
 			continue
 		}
 
-		if err := netlink.RouteAdd(&netlink.Route{
-			LinkIndex: l.link.Attrs().Index,
-			Dst:       ns.Network,
-		}); err != nil && !errors.Is(err, syscall.EEXIST) && !errors.Is(err, syscall.EAFNOSUPPORT) {
-			errs = append(errs, fmt.Errorf("error netlink add route \"%s\" to interface \"%s\": %w", route, l.name, err))
+		entry := &netlink.Route{LinkIndex: l.link.Attrs().Index, Dst: ns.Network}
+		err = netlink.RouteAdd(entry)
+		if errors.Is(err, syscall.EEXIST) {
+			// The same prefix on another interface is a conflict, not a
+			// successful installation on this tunnel.
+			existing, lookupErr := netlink.RouteListFiltered(netlink.FAMILY_ALL, entry, netlink.RT_FILTER_OIF|netlink.RT_FILTER_DST)
+			if lookupErr == nil && len(existing) > 0 {
+				continue
+			}
+			err = errors.Join(err, lookupErr)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("add route %q to %q: %w", route, l.name, err))
 		}
 	}
 
@@ -187,7 +195,7 @@ func (l *LinkTun) removeRoute(address ip.NetAddress) error {
 		Dst:       address.Network,
 	}
 
-	if err := netlink.RouteDel(route); err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EAFNOSUPPORT) {
+	if err := netlink.RouteDel(route); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return fmt.Errorf("error netlink remove route: %w", err)
 	}
 

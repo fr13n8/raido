@@ -23,3 +23,25 @@ func TestRouteUpdates(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestRouteOwnership(t *testing.T) {
+	r := make(routes)
+	unexpected := func(routes ...string) error {
+		t.Fatalf("unexpected kernel edit %q", routes)
+		return nil
+	}
+	for _, add := range []bool{true, false} {
+		if err := r.update(add, unexpected, "240.1.0.0/32", "::ffff:240.1.0.0/128"); err == nil {
+			t.Fatal("accepted reserved loopback route")
+		}
+	}
+	if err := r.update(false, unexpected, "10.2.0.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.update(true, nil, "::ffff:10.2.0.3/120"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r["10.2.0.0/24"]; !ok {
+		t.Fatal(r)
+	}
+}

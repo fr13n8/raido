@@ -88,8 +88,11 @@ func (a *Agent) TunnelStart(ctx context.Context, routes []string) error {
 	if a.closed {
 		return fmt.Errorf("agent disconnected")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if a.tunnel != nil {
-		return nil
+		return fmt.Errorf("tunnel already exists, use resume or edit its routes")
 	}
 
 	routes, err := selectRoutes(a.conn.RemoteAddr(), a.routes, routes)
@@ -115,7 +118,7 @@ func (a *Agent) TunnelClose() error {
 	defer a.mu.Unlock()
 
 	if a.tunnel == nil {
-		return nil
+		return fmt.Errorf("tunnel is not initialized")
 	}
 
 	t := a.tunnel
@@ -128,6 +131,9 @@ func (a *Agent) TunnelAddRoutes(routes ...string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	if len(routes) == 0 {
+		return fmt.Errorf("at least one route is required")
+	}
 	if a.tunnel == nil {
 		return fmt.Errorf("tunnel is not initialized")
 	}
@@ -143,6 +149,9 @@ func (a *Agent) TunnelRemoveRoutes(routes ...string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	if len(routes) == 0 {
+		return fmt.Errorf("at least one route is required")
+	}
 	if a.tunnel == nil {
 		return fmt.Errorf("tunnel is not initialized")
 	}
@@ -172,48 +181,32 @@ func (a *Agent) TunnelResume() error {
 	return a.tunnel.Resume()
 }
 
-func (a *Agent) TunnelActiveRoutes() ([]string, error) {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-
-	if a.tunnel == nil {
-		return nil, fmt.Errorf("tunnel is not initialized")
-	}
-
-	return a.tunnel.ActiveRoutes()
+type TunnelInfo struct {
+	Name     string
+	Status   string
+	Routes   []string
+	Loopback string
 }
 
-func (a *Agent) TunnelLoopbackRoute() (string, error) {
+// TunnelInfo takes one snapshot while the tunnel cannot be replaced or closed.
+// A registered agent may have no tunnel yet.
+func (a *Agent) TunnelInfo() (*TunnelInfo, error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 
-	if a.tunnel == nil {
-		return "", fmt.Errorf("tunnel is not initialized")
+	t := a.tunnel
+	if t == nil {
+		return nil, nil
 	}
-
-	return a.tunnel.GetLoopbackRoute()
-}
-
-func (a *Agent) TunnelStatus() string {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-
-	if a.tunnel == nil {
-		return "disconnected"
+	routes, err := t.ActiveRoutes()
+	if err != nil {
+		return nil, err
 	}
-
-	return a.tunnel.Status()
-}
-
-func (a *Agent) TunnelName() string {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-
-	if a.tunnel == nil {
-		return ""
+	loopback, err := t.GetLoopbackRoute()
+	if err != nil {
+		return nil, err
 	}
-
-	return a.tunnel.Name()
+	return &TunnelInfo{Name: t.Name(), Status: t.Status(), Routes: routes, Loopback: loopback}, nil
 }
 
 func (a *Agent) Routes() []string {

@@ -32,6 +32,7 @@ var (
 	tunnelListCmd = &cobra.Command{
 		Use:   "list",
 		Short: "List tunnels and their status",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
 
@@ -64,9 +65,13 @@ var (
 	tunnelStartCmd = &cobra.Command{
 		Use:   "start",
 		Short: "Start tunnel",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
 
+			if cmd.Flags().Changed("routes") && len(routes) == 0 {
+				return fmt.Errorf("--routes requires at least one CIDR")
+			}
 			log.Info().Msg("start tunnel...")
 			if err := c.TunnelStart(cmd.Context(), agentId, routes); err != nil {
 				return fmt.Errorf("failed to start tunnel: %w", err)
@@ -80,6 +85,7 @@ var (
 	tunnelStopCmd = &cobra.Command{
 		Use:   "stop",
 		Short: "Stop tunnel",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
 
@@ -96,6 +102,7 @@ var (
 	tunnelAddRouteCmd = &cobra.Command{
 		Use:   "add-route",
 		Short: "Add route to tunnel",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
 
@@ -112,6 +119,7 @@ var (
 	tunnelRemoveRouteCmd = &cobra.Command{
 		Use:   "remove-route",
 		Short: "Remove route from tunnel",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
 
@@ -128,6 +136,7 @@ var (
 	tunnelPauseCmd = &cobra.Command{
 		Use:   "pause",
 		Short: "Pause tunnel",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
 
@@ -144,6 +153,7 @@ var (
 	tunnelResumeCmd = &cobra.Command{
 		Use:   "resume",
 		Short: "Resume tunnel",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
 
