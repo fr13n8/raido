@@ -2,7 +2,10 @@ package tunnel
 
 import (
 	"errors"
+	"fmt"
 	"net/netip"
+
+	"github.com/fr13n8/raido/utils/ip"
 )
 
 // Preserve successful operations even if another route in the batch fails.
@@ -17,10 +20,24 @@ func (r routes) update(add bool, apply func(...string) error, values ...string) 
 			errs = append(errs, err)
 			continue
 		}
-		key := p.Masked().String()
-		if err := apply(key); err != nil {
-			errs = append(errs, err)
+		if p.Addr().Is4In6() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+		}
+		p = p.Masked()
+		if ip.LoopbackRoute.Network.Contains(p.Addr().AsSlice()) {
+			errs = append(errs, fmt.Errorf("%s is reserved for tunnel loopback", p))
 			continue
+		}
+		key := p.String()
+		if _, owned := r[key]; !add && !owned {
+			continue
+		}
+		// A paused tunnel only records the edit for resume.
+		if apply != nil {
+			if err := apply(key); err != nil {
+				errs = append(errs, err)
+				continue
+			}
 		}
 		if add {
 			r[key] = struct{}{}

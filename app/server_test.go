@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/fr13n8/raido/config"
 )
 
@@ -22,6 +23,12 @@ func TestService(t *testing.T) {
 	agents, err := client.AgentList(ctx)
 	if err != nil || len(agents) != 0 {
 		t.Fatal(agents, err)
+	}
+	if err := client.AgentRemove(ctx, "missing"); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("remove missing agent: %v", err)
+	}
+	if err := client.TunnelStart(ctx, "missing", nil); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("start missing agent: %v", err)
 	}
 	if err := client.ProxyStop(ctx); err != nil {
 		t.Fatal(err)

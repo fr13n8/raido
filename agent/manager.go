@@ -22,20 +22,27 @@ func (m *Manager) GetAgent(id string) *Agent {
 	return m.agents[id]
 }
 
+// RemoveAgent is idempotent for disconnect cleanup racing an explicit removal.
 func (m *Manager) RemoveAgent(id string) error {
+	_, err := m.RemoveAgentIfPresent(id)
+	return err
+}
+
+// RemoveAgentIfPresent reports whether this call claimed the session.
+func (m *Manager) RemoveAgentIfPresent(id string) (bool, error) {
 	m.rwMutex.Lock()
 	a, ok := m.agents[id]
 	delete(m.agents, id)
 	m.rwMutex.Unlock()
 	if !ok {
-		return nil
+		return false, nil
 	}
 
 	if err := a.Close(); err != nil {
-		return fmt.Errorf("failed to close agent: %w", err)
+		return true, fmt.Errorf("failed to close agent: %w", err)
 	}
 
-	return nil
+	return true, nil
 }
 
 func (m *Manager) AddAgent(a *Agent) *Agent {

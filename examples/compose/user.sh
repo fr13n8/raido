@@ -26,6 +26,7 @@ print(fingerprint.hex())
 ' > /lab/pin.tmp
     mv /lab/pin.tmp /lab/proxy.sha256
 
+    started_agent=""
     while :; do
         if ! ip -4 route get 10.2.0.4 | grep -Eq ' dev raido[0-9]+ '; then
             agents=$(rpc AgentList '{}')
@@ -36,8 +37,10 @@ for agent_id, agent in json.load(sys.stdin).get("agents", {}).items():
         print(agent_id)
         break
 ')
-            if [ -n "$agent_id" ]; then
+            # Bootstrap once per session so manual pause, stop and route edits stick.
+            if [ -n "$agent_id" ] && [ "$agent_id" != "$started_agent" ]; then
                 raido tunnel start --agent-id "$agent_id" --routes 10.2.0.4/32
+                started_agent=$agent_id
             fi
         fi
         sleep 2

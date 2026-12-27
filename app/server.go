@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -145,8 +147,7 @@ func (s *ServiceHandler) TunnelStart(ctx context.Context, req *connect.Request[p
 
 	a := s.agentManager.GetAgent(id)
 	if a == nil {
-		log.Info().Msgf("agent with id \"%s\" doesnt exist", id)
-		return nil, fmt.Errorf("agent with id \"%s\" doesnt exist", id)
+		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("agent %q does not exist", id))
 	}
 
 	if err := a.TunnelStart(s.ctx, req.Msg.Routes); err != nil {
@@ -164,13 +165,12 @@ func (s *ServiceHandler) TunnelStop(ctx context.Context, req *connect.Request[pb
 
 	a := s.agentManager.GetAgent(id)
 	if a == nil {
-		log.Error().Msgf("agent with id \"%s\" doesnt exist", id)
-		return nil, fmt.Errorf("agent with id \"%s\" doesnt exist", id)
+		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("agent %q does not exist", id))
 	}
 
 	if err := a.TunnelClose(); err != nil {
 		log.Error().Err(err).Msgf("could not stop tunnel for \"%s\"", id)
-		return nil, fmt.Errorf("could not stop tunnel for \"%s\"", id)
+		return nil, fmt.Errorf("could not stop tunnel for %q: %w", id, err)
 	}
 
 	return connect.NewResponse(&pb.Empty{}), nil
@@ -183,8 +183,7 @@ func (s *ServiceHandler) TunnelAddRoute(ctx context.Context, req *connect.Reques
 
 	a := s.agentManager.GetAgent(id)
 	if a == nil {
-		log.Error().Msgf("agent with id \"%s\" doesnt exist", id)
-		return nil, fmt.Errorf("agent with id \"%s\" doesnt exist", id)
+		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("agent %q does not exist", id))
 	}
 
 	if err := a.TunnelAddRoutes(req.Msg.Routes...); err != nil {
@@ -202,13 +201,12 @@ func (s *ServiceHandler) TunnelRemoveRoute(ctx context.Context, req *connect.Req
 
 	a := s.agentManager.GetAgent(id)
 	if a == nil {
-		log.Error().Msgf("agent with id \"%s\" doesnt exist", id)
-		return nil, fmt.Errorf("agent with id \"%s\" doesnt exist", id)
+		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("agent %q does not exist", id))
 	}
 
 	if err := a.TunnelRemoveRoutes(req.Msg.Routes...); err != nil {
 		log.Error().Err(err).Msgf("failed to remove route from tunnel for \"%s\"", id)
-		return nil, fmt.Errorf("failed to remove route from tunnel for \"%s\"", id)
+		return nil, fmt.Errorf("failed to remove route from tunnel for %q: %w", id, err)
 	}
 
 	return connect.NewResponse(&pb.Empty{}), nil
@@ -221,13 +219,12 @@ func (s *ServiceHandler) TunnelPause(ctx context.Context, req *connect.Request[p
 
 	a := s.agentManager.GetAgent(id)
 	if a == nil {
-		log.Error().Msgf("agent with id \"%s\" doesnt exist", id)
-		return nil, fmt.Errorf("agent with id \"%s\" doesnt exist", id)
+		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("agent %q does not exist", id))
 	}
 
 	if err := a.TunnelPause(); err != nil {
 		log.Error().Err(err).Msgf("failed to pause tunnel for \"%s\"", id)
-		return nil, fmt.Errorf("failed to pause tunnel for \"%s\"", id)
+		return nil, fmt.Errorf("failed to pause tunnel for %q: %w", id, err)
 	}
 
 	return connect.NewResponse(&pb.Empty{}), nil
@@ -240,13 +237,12 @@ func (s *ServiceHandler) TunnelResume(ctx context.Context, req *connect.Request[
 
 	a := s.agentManager.GetAgent(id)
 	if a == nil {
-		log.Error().Msgf("agent with id \"%s\" doesnt exist", id)
-		return nil, fmt.Errorf("agent with id \"%s\" doesnt exist", id)
+		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("agent %q does not exist", id))
 	}
 
 	if err := a.TunnelResume(); err != nil {
 		log.Error().Err(err).Msgf("failed to resume tunnel for \"%s\"", id)
-		return nil, fmt.Errorf("failed to resume tunnel for \"%s\"", id)
+		return nil, fmt.Errorf("failed to resume tunnel for %q: %w", id, err)
 	}
 
 	return connect.NewResponse(&pb.Empty{}), nil
@@ -257,24 +253,21 @@ func (s *ServiceHandler) TunnelList(ctx context.Context, req *connect.Request[pb
 
 	agents := s.agentManager.GetAllAgents()
 	tunnels := make([]*pb.Tunnel, 0, len(agents))
-	for id, a := range agents {
-		routes, err := a.TunnelActiveRoutes()
+	for _, id := range slices.Sorted(maps.Keys(agents)) {
+		info, err := agents[id].TunnelInfo()
 		if err != nil {
-			log.Error().Err(err).Msgf("failed to get routes for \"%s\"", id)
+			log.Error().Err(err).Str("agent_id", id).Msg("failed to read tunnel state")
 			continue
 		}
-
-		addr, err := a.TunnelLoopbackRoute()
-		if err != nil {
-			log.Error().Err(err).Msgf("failed to get address for \"%s\"", id)
+		if info == nil {
+			continue
 		}
-
 		tunnels = append(tunnels, &pb.Tunnel{
-			Routes:    routes,
-			Status:    a.TunnelStatus(),
+			Routes:    info.Routes,
+			Status:    info.Status,
 			AgentId:   id,
-			Interface: a.TunnelName(),
-			Loopback:  addr,
+			Interface: info.Name,
+			Loopback:  info.Loopback,
 		})
 	}
 
@@ -287,9 +280,13 @@ func (s *ServiceHandler) AgentRemove(ctx context.Context, req *connect.Request[p
 	log.Info().Any("req", req).Msg("AgentRemove()")
 
 	id := req.Msg.AgentId
-	if err := s.agentManager.RemoveAgent(id); err != nil {
+	removed, err := s.agentManager.RemoveAgentIfPresent(id)
+	if !removed {
+		return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("agent %q does not exist", id))
+	}
+	if err != nil {
 		log.Error().Err(err).Msgf("failed to remove agent with id \"%s\"", id)
-		return nil, fmt.Errorf("failed to remove agent with id \"%s\"", id)
+		return nil, fmt.Errorf("failed to remove agent with id %q: %w", id, err)
 	}
 
 	return connect.NewResponse(&pb.Empty{}), nil

@@ -13,12 +13,25 @@ import (
 	"github.com/fr13n8/raido/viface/tun"
 )
 
+type tunnelLink interface {
+	Name() string
+	Status() string
+	SetUp() error
+	SetDown() error
+	AddRoutes(...string) error
+	RemoveRoutes(...string) error
+	Routes() ([]string, error)
+	AddLoopbackRoute() error
+	GetLoopbackRoute() (string, error)
+	Destroy() error
+}
+
 type Tunnel struct {
-	stack        *netstack.NetStack
-	device       tun.TUNDevice
-	link         *sysnetops.LinkTun
-	activeRoutes routes
-	cancel       context.CancelFunc
+	stack            *netstack.NetStack
+	device           tun.TUNDevice
+	link             tunnelLink
+	configuredRoutes routes
+	cancel           context.CancelFunc
 }
 
 func NewTunnel(ctx context.Context, conn transport.StreamConn) (*Tunnel, error) {
@@ -44,11 +57,11 @@ func NewTunnel(ctx context.Context, conn transport.StreamConn) (*Tunnel, error) 
 	}
 
 	return &Tunnel{
-		stack:        s,
-		cancel:       cancel,
-		activeRoutes: make(routes),
-		link:         link,
-		device:       tun,
+		stack:            s,
+		cancel:           cancel,
+		configuredRoutes: make(routes),
+		link:             link,
+		device:           tun,
 	}, nil
 }
 
@@ -67,14 +80,22 @@ func (t *Tunnel) AddRoutes(routes ...string) error {
 		return fmt.Errorf("tunnel is not initialized")
 	}
 
-	return t.activeRoutes.update(true, t.link.AddRoutes, routes...)
+	apply := t.link.AddRoutes
+	if t.Status() == "down" {
+		apply = nil
+	}
+	return t.configuredRoutes.update(true, apply, routes...)
 }
 
 func (t *Tunnel) RemoveRoutes(routes ...string) error {
 	if t.link == nil {
 		return fmt.Errorf("tunnel is not initialized")
 	}
-	return t.activeRoutes.update(false, t.link.RemoveRoutes, routes...)
+	apply := t.link.RemoveRoutes
+	if t.Status() == "down" {
+		apply = nil
+	}
+	return t.configuredRoutes.update(false, apply, routes...)
 }
 
 func (t *Tunnel) Pause() error {
@@ -82,6 +103,9 @@ func (t *Tunnel) Pause() error {
 		return fmt.Errorf("tunnel is not initialized")
 	}
 
+	if t.Status() == "down" {
+		return nil
+	}
 	return t.link.SetDown()
 }
 
@@ -90,27 +114,36 @@ func (t *Tunnel) Resume() error {
 		return fmt.Errorf("tunnel is not initialized")
 	}
 
+	if t.Status() == "up" {
+		return nil
+	}
 	if err := t.link.SetUp(); err != nil {
 		return fmt.Errorf("failed to bring up interface: %w", err)
 	}
 
-	if err := t.link.AddRoutes(slices.Sorted(maps.Keys(t.activeRoutes))...); err != nil {
-		return fmt.Errorf("failed to add active routes: %w", err)
+	if err := t.link.AddRoutes(slices.Sorted(maps.Keys(t.configuredRoutes))...); err != nil {
+		return errors.Join(fmt.Errorf("restore tunnel routes: %w", err), t.link.SetDown())
 	}
 
 	if err := t.link.AddLoopbackRoute(); err != nil {
-		return fmt.Errorf("failed to add loopback route: %w", err)
+		return errors.Join(fmt.Errorf("restore loopback route: %w", err), t.link.SetDown())
 	}
 
 	return nil
 }
 
 func (t *Tunnel) ActiveRoutes() ([]string, error) {
+	// Down interfaces lose their kernel routes. Show the configuration
+	// that will be restored on resume, including edits made while paused.
+	if t.Status() == "down" {
+		return slices.Sorted(maps.Keys(t.configuredRoutes)), nil
+	}
 	routes, err := t.link.Routes()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get active routes: %w", err)
 	}
 
+	slices.Sort(routes)
 	return routes, nil
 }
 

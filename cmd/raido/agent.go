@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -39,6 +41,7 @@ var (
 	agentListCmd = &cobra.Command{
 		Use:   "list",
 		Short: "List agents",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
 
@@ -59,10 +62,9 @@ var (
 				}).
 				Headers("№", "ID", "Hostname", "Routes")
 
-			i := 1
-			for id, a := range agents {
-				t.Row(fmt.Sprintf("%d", i), id, a.Name, strings.Join(a.Routes, "\n"))
-				i++
+			for i, id := range slices.Sorted(maps.Keys(agents)) {
+				a := agents[id]
+				t.Row(fmt.Sprintf("%d", i+1), id, a.Name, strings.Join(a.Routes, "\n"))
 			}
 
 			lipgloss.Println(t)
@@ -73,6 +75,7 @@ var (
 	agentRemoveCmd = &cobra.Command{
 		Use:   "remove",
 		Short: "Remove agent",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := cmd.Context().Value(app.ClientKey{}).(*app.Client)
 
